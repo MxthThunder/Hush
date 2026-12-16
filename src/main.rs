@@ -1,18 +1,23 @@
 //! Hush - compact, rounded, customisable popups for Windows notifications.
 //!
 //! Reads notifications through Windows' UserNotificationListener and shows
-//! them as small cards. Turn off Windows' own banners (Settings > System >
-//! Notifications > "Show notification banners") so only these appear;
-//! Notification Center keeps the history as usual.
+//! them as small cards, pushing Windows' own banner off-screen. A custom
+//! tray menu and a settings window with a live preview make it easy to
+//! restyle everything; Notification Center keeps the history as usual.
 
 #![windows_subsystem = "windows"]
 
 mod banner;
 mod config;
 mod listener;
+mod menu;
 mod render;
+mod settings;
+mod skins;
+mod ui;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
@@ -22,45 +27,142 @@ use windows::Foundation::AsyncStatus;
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
+use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_future::AsyncOperationCompletedHandler;
+use windows_numerics::Matrix3x2;
 
 use config::Config;
 use listener::{Notif, WM_NEW_NOTIFICATION};
 use render::{DrawState, Gfx, SHADOW};
+use ui::{hit_at, Act, Flag, Hit, Num, Panel};
+
+pub const VERSION: &str = "0.2.0";
+pub const GITHUB: &str = "https://github.com/MxthThunder/Hush";
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ACCESS: u32 = WM_APP + 3;
-const TIMER_ID: usize = 1;
+const WM_CLOSE_MENU: u32 = WM_APP + 4;
 
-const MENU_TEST: usize = 1;
-const MENU_PAUSE: usize = 2;
-const MENU_STARTUP: usize = 3;
-const MENU_SETTINGS: usize = 4;
-const MENU_RELOAD: usize = 5;
-const MENU_ACCESS: usize = 6;
-const MENU_QUIT: usize = 7;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+/// tray menu window while it is open (read by the mouse hook)
+static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
+static MENU_PINNED: AtomicBool = AtomicBool::new(false);
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
+
+/// Closes the (unpinned) tray menu when you click anywhere outside it.
+unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        let menu = MENU_HWND.load(Ordering::Relaxed);
+        if menu != 0 && !MENU_PINNED.load(Ordering::Relaxed) {
+            let info = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            let mut r = RECT::default();
+            let _ = GetWindowRect(HWND(menu as _), &mut r);
+            let p = info.pt;
+            if p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom {
+                let _ = PostMessageW(Some(HWND(MAIN_HWND.load(Ordering::Relaxed) as _)), WM_CLOSE_MENU, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+pub fn set_mouse_hook(on: bool) {
+    unsafe {
+        let cur = MOUSE_HOOK.load(Ordering::Relaxed);
+        if on && cur == 0 {
+            let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            if let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), Some(inst), 0) {
+                MOUSE_HOOK.store(h.0 as isize, Ordering::Relaxed);
+            }
+        } else if !on && cur != 0 {
+            let _ = UnhookWindowsHookEx(HHOOK(cur as _));
+            MOUSE_HOOK.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Brings a window to the front even when Windows would normally refuse
+/// (e.g. right after a tray click), so the menu gets keyboard focus.
+pub fn force_foreground(hwnd: HWND) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = windows::Win32::System::Threading::GetCurrentThreadId();
+        if fg_thread != 0 && fg_thread != me {
+            let _ = windows::Win32::System::Threading::AttachThreadInput(me, fg_thread, true);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+            let _ = windows::Win32::System::Threading::AttachThreadInput(me, fg_thread, false);
+        } else {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+const TIMER_ID: usize = 1;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn log(msg: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(config::exe_dir().join("hush.log"))
-    {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::exe_dir().join("hush.log")) {
         let _ = writeln!(f, "{msg}");
     }
 }
+
+// ---------------------------------------------------------------- animation
+
+/// Entrance/exit curves. Returns (opacity, x offset toward the screen edge,
+/// y offset, zoom). Offsets are in logical px.
+pub fn anim(kind: &str, t: f32, out: bool) -> (f32, f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let cubic = |t: f32| 1.0 - (1.0 - t).powi(3);
+    let back = |t: f32, s: f32| {
+        let u = t - 1.0;
+        1.0 + (s + 1.0) * u * u * u + s * u * u
+    };
+    if out {
+        let e = t * t;
+        return match kind {
+            "pop" => (1.0 - e, 0.0, 0.0, 1.0 - 0.12 * e),
+            "fade" => (1.0 - t, 0.0, 0.0, 1.0),
+            "drop" => (1.0 - e, 0.0, e * 18.0, 1.0),
+            _ => (1.0 - e, e * 26.0, 0.0, 1.0),
+        };
+    }
+    match kind {
+        "pop" => ((t * 2.2).min(1.0), 0.0, 0.0, 0.82 + 0.18 * back(t, 2.2)),
+        "fade" => (t * t * (3.0 - 2.0 * t), 0.0, 0.0, 1.0),
+        "bounce" => ((t * 2.0).min(1.0), (1.0 - back(t, 2.6)) * 52.0, 0.0, 1.0),
+        "drop" => ((t * 2.0).min(1.0), 0.0, -(1.0 - back(t, 1.8)) * 30.0, 1.0),
+        _ => (cubic(t), (1.0 - cubic(t)) * 36.0, 0.0, 1.0),
+    }
+}
+
+pub fn anim_secs(kind: &str, speed: f32, out: bool) -> f32 {
+    let base = if out {
+        0.18
+    } else {
+        match kind {
+            "pop" | "bounce" | "drop" => 0.34,
+            "fade" => 0.26,
+            _ => 0.22,
+        }
+    };
+    base / speed.clamp(0.3, 3.0)
+}
+
+// ---------------------------------------------------------------- state
 
 #[derive(PartialEq, Clone, Copy)]
 enum Phase {
@@ -84,7 +186,9 @@ struct Card {
     remaining: f32,
     duration: f32,
     alpha: f32,
-    x_off: f32,
+    dx: f32,
+    dy: f32,
+    zoom: f32,
     x: f32,
     y: f32,
     target_y: f32,
@@ -93,16 +197,51 @@ struct Card {
     tracking: bool,
 }
 
-struct App {
-    cfg: Config,
-    gfx: Gfx,
+/// Shared state for the tray menu and the settings window.
+pub struct PanelState {
+    pub panel: Panel,
+    pub hits: Vec<Hit>,
+    pub mouse: (f32, f32),
+    pub hover: Option<Act>,
+    pub pressed: Option<Act>,
+    pub opened: Instant,
+    pub animating: bool,
+    pub tracking: bool,
+}
+
+impl PanelState {
+    fn new(panel: Panel) -> Self {
+        Self { panel, hits: vec![], mouse: (-1.0, -1.0), hover: None, pressed: None, opened: Instant::now(), animating: true, tracking: false }
+    }
+}
+
+pub struct SettingsState {
+    pub ps: PanelState,
+    pub tab: u8,
+    pub scroll: [f32; 8],
+    pub content_h: f32,
+    pub preview_start: Instant,
+    pub preview_app: Option<String>,
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub gfx: Gfx,
     cards: Vec<Card>, // index 0 = newest
     main: HWND,
     rx: Receiver<Notif>,
-    paused: bool,
+    pub paused: bool,
     timer_on: bool,
     last_tick: Instant,
     work: RECT,
+    pub skins: Vec<skins::Skin>,
+    pub menu: Option<PanelState>,
+    pub menu_pinned: bool,
+    menu_closed: Instant,
+    pub settings: Option<SettingsState>,
+    pub anims: HashMap<String, f32>,
+    drag: Option<(Num, (f32, f32))>,
+    pub shown_today: u32,
 }
 
 thread_local! {
@@ -122,7 +261,7 @@ fn now_hhmm() -> String {
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }
 
-fn work_area() -> RECT {
+pub fn work_area() -> RECT {
     let mut r = RECT::default();
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
@@ -130,18 +269,22 @@ fn work_area() -> RECT {
     r
 }
 
-fn shell_open(target: &str, args: Option<&str>) {
+pub fn shell_open(target: &str, args: Option<&str>) {
     unsafe {
         let t = HSTRING::from(target);
         let a = args.map(HSTRING::from);
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &t,
-            a.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
+        ShellExecuteW(None, w!("open"), &t, a.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null()), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn sample_notif(app: Option<&str>) -> Notif {
+    Notif {
+        id: 0,
+        app: app.unwrap_or("Hush").into(),
+        aumid: String::new(),
+        title: "Freddy sent you a message".into(),
+        body: "This is a live preview. Every change you make shows up here straight away.".into(),
+        icon: None,
     }
 }
 
@@ -151,27 +294,164 @@ fn exe_path() -> String {
     std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
-fn startup_enabled() -> bool {
-    unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"), RRF_RT_REG_SZ, None, None, None).is_ok()
-    }
+pub fn startup_enabled() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"), RRF_RT_REG_SZ, None, None, None).is_ok() }
 }
 
 fn set_startup(on: bool) {
     unsafe {
         if on {
             let val: Vec<u16> = format!("\"{}\"", exe_path()).encode_utf16().chain(Some(0)).collect();
-            let _ = RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN_KEY,
-                w!("hush"),
-                REG_SZ.0,
-                Some(val.as_ptr() as *const _),
-                (val.len() * 2) as u32,
-            );
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"), REG_SZ.0, Some(val.as_ptr() as *const _), (val.len() * 2) as u32);
         } else {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"));
         }
+    }
+}
+
+fn pick_wav(owner: HWND) -> Option<String> {
+    unsafe {
+        let mut buf = [0u16; 520];
+        let filter: Vec<u16> = "Sound files (*.wav)\0*.wav\0All files\0*.*\0\0".encode_utf16().collect();
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+            nMaxFile: buf.len() as u32,
+            Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            Some(String::from_utf16_lossy(&buf[..n]))
+        } else {
+            None
+        }
+    }
+}
+
+pub const SOUNDS: [&str; 5] = ["off", "soft", "chime", "mail", "custom"];
+
+fn play_sound(cfg: &Config) {
+    let alias = match cfg.effects.sound.as_str() {
+        "soft" => "Notification.IM",
+        "chime" => "Notification.Reminder",
+        "mail" => "Notification.Mail",
+        "custom" => {
+            if !cfg.effects.sound_file.is_empty() {
+                unsafe {
+                    let _ = PlaySoundW(&HSTRING::from(cfg.effects.sound_file.as_str()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+                }
+            }
+            return;
+        }
+        _ => return,
+    };
+    unsafe {
+        let _ = PlaySoundW(&HSTRING::from(alias), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+// ---------------------------------------------------------------- numbers
+
+pub fn num_range(n: Num) -> (f32, f32, f32) {
+    match n {
+        Num::Width => (240.0, 460.0, 10.0),
+        Num::Radius => (0.0, 24.0, 1.0),
+        Num::TitleSize => (10.0, 18.0, 0.5),
+        Num::BodySize => (9.0, 16.0, 0.5),
+        Num::BodyLines => (0.0, 4.0, 1.0),
+        Num::Duration => (0.0, 20.0, 1.0),
+        Num::MaxVisible => (1.0, 6.0, 1.0),
+        Num::Margin => (0.0, 40.0, 1.0),
+        Num::Gap => (0.0, 20.0, 1.0),
+        Num::Speed => (0.5, 2.0, 0.1),
+        Num::Opacity => (0.3, 1.0, 0.01),
+    }
+}
+
+pub fn num_get(cfg: &Config, n: Num) -> f32 {
+    let a = &cfg.appearance;
+    let b = &cfg.behavior;
+    match n {
+        Num::Width => a.width,
+        Num::Radius => a.corner_radius,
+        Num::TitleSize => a.title_size,
+        Num::BodySize => a.body_size,
+        Num::BodyLines => a.body_lines as f32,
+        Num::Duration => b.duration_secs,
+        Num::MaxVisible => b.max_visible as f32,
+        Num::Margin => b.margin,
+        Num::Gap => b.gap,
+        Num::Speed => cfg.effects.speed,
+        Num::Opacity => config::parse_color(&a.background).3,
+    }
+}
+
+fn num_set(cfg: &mut Config, n: Num, v: f32) {
+    let (lo, hi, step) = num_range(n);
+    let v = ((v.clamp(lo, hi) - lo) / step).round() * step + lo;
+    let a = &mut cfg.appearance;
+    let b = &mut cfg.behavior;
+    match n {
+        Num::Width => a.width = v,
+        Num::Radius => a.corner_radius = v,
+        Num::TitleSize => a.title_size = v,
+        Num::BodySize => a.body_size = v,
+        Num::BodyLines => a.body_lines = v as u32,
+        Num::Duration => b.duration_secs = v,
+        Num::MaxVisible => b.max_visible = v as usize,
+        Num::Margin => b.margin = v,
+        Num::Gap => b.gap = v,
+        Num::Speed => cfg.effects.speed = (v * 10.0).round() / 10.0,
+        Num::Opacity => a.background = config::with_opacity(&a.background, v),
+    }
+}
+
+pub fn num_label(cfg: &Config, n: Num) -> String {
+    let v = num_get(cfg, n);
+    match n {
+        Num::Width | Num::Margin | Num::Gap => format!("{v:.0} px"),
+        Num::Radius => format!("{v:.0}"),
+        Num::TitleSize | Num::BodySize => format!("{v:.1} pt"),
+        Num::BodyLines => match v as u32 {
+            0 => "hidden".into(),
+            1 => "1 line".into(),
+            n => format!("{n} lines"),
+        },
+        Num::Duration => {
+            if v <= 0.0 {
+                "until closed".into()
+            } else {
+                format!("{v:.0} s")
+            }
+        }
+        Num::MaxVisible => format!("{v:.0}"),
+        Num::Speed => format!("{v:.1}x"),
+        Num::Opacity => format!("{:.0}%", v * 100.0),
+    }
+}
+
+pub fn num_frac(cfg: &Config, n: Num) -> f32 {
+    let (lo, hi, _) = num_range(n);
+    (num_get(cfg, n) - lo) / (hi - lo)
+}
+
+pub fn flag_get(app: &App, f: Flag) -> bool {
+    let a = &app.cfg.appearance;
+    let b = &app.cfg.behavior;
+    match f {
+        Flag::Enabled => !app.paused,
+        Flag::HideBanners => b.hide_windows_banners,
+        Flag::Startup => startup_enabled(),
+        Flag::Avatar => a.show_avatar,
+        Flag::Icons => a.app_icons,
+        Flag::Progress => a.show_progress,
+        Flag::Time => a.show_time,
+        Flag::Shadow => a.shadow,
+        Flag::OpenOnClick => b.open_app_on_click,
+        Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss,
     }
 }
 
@@ -201,16 +481,19 @@ impl App {
         }
     }
 
-    fn add(&mut self, notif: Notif, duration: f32) {
-        if self.paused {
+    fn add(&mut self, notif: Notif, duration: f32, force: bool) {
+        if !force && (self.paused || self.cfg.is_muted(&notif.app)) {
             return;
         }
-        if self.cfg.behavior.ignore_apps.iter().any(|a| a.eq_ignore_ascii_case(&notif.app)) {
-            return;
+        let rule = self.cfg.rule(&notif.app).cloned();
+        let duration = rule.as_ref().and_then(|r| r.duration_secs).unwrap_or(duration);
+        if !rule.map(|r| r.silent).unwrap_or(false) {
+            play_sound(&self.cfg);
         }
         let s = self.gfx.scale * SHADOW;
         let w = (self.gfx.card_width(&self.cfg) + s * 2.0).ceil() as i32;
         let h = (self.gfx.card_height(&self.cfg, &notif) + s * 2.0).ceil() as i32;
+        self.shown_today += 1;
 
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -264,7 +547,9 @@ impl App {
                 remaining: duration,
                 duration,
                 alpha: 0.0,
-                x_off: 0.0,
+                dx: 0.0,
+                dy: 0.0,
+                zoom: 1.0,
                 x: 0.0,
                 y: 0.0,
                 target_y: 0.0,
@@ -289,13 +574,18 @@ impl App {
             self.layout();
             let first = &mut self.cards[0];
             first.y = first.target_y;
+            let (a, dx, dy, z) = anim(&self.cfg.effects.animation, 0.0, false);
+            first.alpha = a;
+            first.dx = dx;
+            first.dy = dy;
+            first.zoom = z;
             self.render(0);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             self.ensure_timer();
         }
     }
 
-    fn ensure_timer(&mut self) {
+    pub fn ensure_timer(&mut self) {
         if !self.timer_on {
             unsafe {
                 SetTimer(Some(self.main), TIMER_ID, 15, None);
@@ -313,13 +603,18 @@ impl App {
             time: &c.time,
             hover: c.hover,
             close_hover: c.close_hover,
-            progress: if c.duration > 0.0 { c.remaining / c.duration } else { 0.0 },
+            progress: if c.duration > 0.0 { c.remaining / c.duration } else { 1.0 },
+            zoom: c.zoom,
         };
-        if let Err(e) = self.gfx.draw(c.mem_dc, c.w, c.h, &self.cfg, &st) {
-            log(&format!("draw failed: {e}"));
+        if let Ok(b) = self.gfx.begin(c.mem_dc, c.w, c.h) {
+            self.gfx.draw_card(&b, &self.cfg, &st, 0.0, 0.0, &Matrix3x2::identity());
+            if let Err(e) = self.gfx.end() {
+                log(&format!("draw failed: {e}"));
+            }
         }
         unsafe {
-            let dst = POINT { x: (c.x + c.x_off * dir).round() as i32, y: c.y.round() as i32 };
+            let sc = self.gfx.scale;
+            let dst = POINT { x: (c.x + c.dx * sc * dir).round() as i32, y: (c.y + c.dy * sc).round() as i32 };
             let size = SIZE { cx: c.w, cy: c.h };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
@@ -328,17 +623,7 @@ impl App {
                 SourceConstantAlpha: (c.alpha.clamp(0.0, 1.0) * 255.0) as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = UpdateLayeredWindow(
-                c.hwnd,
-                None,
-                Some(&dst),
-                Some(&size),
-                Some(c.mem_dc),
-                Some(&src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
+            let _ = UpdateLayeredWindow(c.hwnd, None, Some(&dst), Some(&size), Some(c.mem_dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
         }
     }
 
@@ -346,33 +631,31 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
-        let scale = self.gfx.scale;
+        let kind = self.cfg.effects.animation.clone();
+        let t_in = anim_secs(&kind, self.cfg.effects.speed, false);
+        let t_out = anim_secs(&kind, self.cfg.effects.speed, true);
         for c in self.cards.iter_mut() {
             match c.phase {
                 Phase::In => {
-                    c.t = (c.t + dt / 0.22).min(1.0);
-                    let e = 1.0 - (1.0 - c.t).powi(3);
-                    c.alpha = e;
-                    c.x_off = (1.0 - e) * 36.0 * scale;
+                    c.t = (c.t + dt / t_in).min(1.0);
+                    (c.alpha, c.dx, c.dy, c.zoom) = anim(&kind, c.t, false);
                     if c.t >= 1.0 {
                         c.phase = Phase::Hold;
                     }
                 }
                 Phase::Hold => {
-                    if !c.hover {
+                    if !c.hover && c.duration > 0.0 {
                         c.remaining -= dt;
                     }
-                    if c.remaining <= 0.0 {
+                    if c.duration > 0.0 && c.remaining <= 0.0 {
                         c.remaining = 0.0;
                         c.phase = Phase::Out;
                         c.t = 0.0;
                     }
                 }
                 Phase::Out => {
-                    c.t = (c.t + dt / 0.18).min(1.0);
-                    let e = c.t * c.t;
-                    c.alpha = 1.0 - e;
-                    c.x_off = e * 24.0 * scale;
+                    c.t = (c.t + dt / t_out).min(1.0);
+                    (c.alpha, c.dx, c.dy, c.zoom) = anim(&kind, c.t, true);
                     if c.t >= 1.0 {
                         c.phase = Phase::Dead;
                     }
@@ -382,7 +665,6 @@ impl App {
             c.y += (c.target_y - c.y) * (dt * 14.0).min(1.0);
         }
 
-        // remove finished cards
         let mut removed = false;
         let mut i = 0;
         while i < self.cards.len() {
@@ -405,7 +687,15 @@ impl App {
         for i in 0..self.cards.len() {
             self.render(i);
         }
-        if self.cards.is_empty() && self.timer_on {
+
+        let ui_busy = self.menu.as_ref().map(|m| m.animating).unwrap_or(false) || self.settings.as_ref().map(|s| s.ps.animating).unwrap_or(false);
+        if self.menu.as_ref().map(|m| m.animating).unwrap_or(false) {
+            self.draw_menu();
+        }
+        if self.settings.as_ref().map(|s| s.ps.animating).unwrap_or(false) {
+            self.draw_settings();
+        }
+        if self.cards.is_empty() && !ui_busy && self.timer_on {
             unsafe {
                 let _ = KillTimer(Some(self.main), TIMER_ID);
             }
@@ -429,32 +719,389 @@ impl App {
         self.cards.iter().position(|c| c.hwnd == hwnd)
     }
 
+    /// Re-measures cards after a look change so live cards update too.
+    fn refresh_cards(&mut self) {
+        let s = self.gfx.scale * SHADOW;
+        for i in 0..self.cards.len() {
+            let w = (self.gfx.card_width(&self.cfg) + s * 2.0).ceil() as i32;
+            let h = (self.gfx.card_height(&self.cfg, &self.cards[i].notif) + s * 2.0).ceil() as i32;
+            let c = &mut self.cards[i];
+            if w != c.w || h != c.h {
+                unsafe {
+                    SelectObject(c.mem_dc, c.old);
+                    let _ = DeleteObject(c.bmp.into());
+                    let bmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: w,
+                            biHeight: -h,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB.0,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    let mut bits = std::ptr::null_mut();
+                    c.bmp = CreateDIBSection(Some(c.mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
+                    c.old = SelectObject(c.mem_dc, c.bmp.into());
+                    c.w = w;
+                    c.h = h;
+                }
+            }
+        }
+        self.layout();
+        for i in 0..self.cards.len() {
+            self.cards[i].y = self.cards[i].target_y;
+            self.render(i);
+        }
+    }
+
     fn reload(&mut self) {
         let (cfg, err) = config::load();
         self.cfg = cfg;
-        if let Ok(g) = Gfx::new(&self.cfg, self.gfx.scale) {
-            self.gfx = g;
-        }
+        self.skins = skins::all();
         self.work = work_area();
-        self.layout();
-        banner::set(self.cfg.behavior.hide_windows_banners, &self.cfg.behavior.windows_banner_titles);
+        self.after_change(true);
         if let Some(e) = err {
             self.info("Settings file has an error", &e, None);
         }
     }
 
     fn info(&mut self, title: &str, body: &str, link: Option<&str>) {
-        let was_paused = self.paused;
-        self.paused = false;
+        let n = Notif { id: 0, app: "Hush".into(), aumid: link.unwrap_or("").into(), title: title.into(), body: body.into(), icon: None };
+        self.add(n, 12.0, true);
+    }
+
+    fn test_popup(&mut self) {
         let n = Notif {
             id: 0,
             app: "Hush".into(),
-            aumid: link.unwrap_or("").into(),
-            title: title.into(),
-            body: body.into(),
+            aumid: String::new(),
+            title: "Looking good ✨".into(),
+            body: "This is a test popup. Hover to pause it, click to dismiss.".into(),
+            icon: None,
         };
-        self.add(n, 12.0);
-        self.paused = was_paused;
+        let d = self.cfg.behavior.duration_secs;
+        self.add(n, d, true);
+    }
+
+    /// Saves settings and updates everything that depends on them.
+    fn after_change(&mut self, save: bool) {
+        if save {
+            config::save(&self.cfg);
+        }
+        banner::set(self.cfg.behavior.hide_windows_banners, &self.cfg.behavior.windows_banner_titles);
+        self.refresh_cards();
+        self.redraw_panels();
+    }
+
+    pub fn redraw_panels(&mut self) {
+        if self.menu.is_some() {
+            self.draw_menu();
+        }
+        if self.settings.is_some() {
+            self.draw_settings();
+        }
+    }
+
+    fn replay_preview(&mut self) {
+        if let Some(s) = self.settings.as_mut() {
+            s.preview_start = Instant::now();
+            s.ps.animating = true;
+        }
+        self.ensure_timer();
+    }
+
+    // ------------------------------------------------------------ actions
+
+    pub fn apply(&mut self, act: Act) {
+        let mut save = true;
+        let mut replay = false;
+        match act {
+            Act::None | Act::DragWindow | Act::Slider(_) => return,
+            Act::Close => {
+                self.settings = None;
+                return;
+            }
+            Act::Minimize => {
+                if let Some(s) = &self.settings {
+                    unsafe {
+                        let _ = ShowWindow(s.ps.panel.hwnd, SW_MINIMIZE);
+                    }
+                }
+                return;
+            }
+            Act::Pin => {
+                let p = !self.menu_pinned;
+                self.set_pinned(p);
+                return;
+            }
+            Act::Tab(t) => {
+                if let Some(s) = self.settings.as_mut() {
+                    s.tab = t;
+                    s.ps.animating = true;
+                }
+                self.ensure_timer();
+                save = false;
+                replay = true;
+            }
+            Act::Toggle(f) => {
+                let a = &mut self.cfg.appearance;
+                let b = &mut self.cfg.behavior;
+                match f {
+                    Flag::Enabled => {
+                        self.paused = !self.paused;
+                        save = false;
+                    }
+                    Flag::HideBanners => b.hide_windows_banners = !b.hide_windows_banners,
+                    Flag::Startup => {
+                        set_startup(!startup_enabled());
+                        save = false;
+                    }
+                    Flag::Avatar => a.show_avatar = !a.show_avatar,
+                    Flag::Icons => a.app_icons = !a.app_icons,
+                    Flag::Progress => a.show_progress = !a.show_progress,
+                    Flag::Time => a.show_time = !a.show_time,
+                    Flag::Shadow => a.shadow = !a.shadow,
+                    Flag::OpenOnClick => b.open_app_on_click = !b.open_app_on_click,
+                    Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss = !b.remove_from_windows_on_dismiss,
+                }
+                self.ensure_timer();
+                if let Some(m) = self.menu.as_mut() {
+                    m.animating = true;
+                }
+                if let Some(s) = self.settings.as_mut() {
+                    s.ps.animating = true;
+                }
+            }
+            Act::Position(i) => {
+                self.cfg.behavior.position = ["top-left", "top-right", "bottom-left", "bottom-right"][i as usize % 4].into();
+                self.work = work_area();
+                replay = true;
+            }
+            Act::Skin(i) => {
+                if let Some(sk) = self.skins.get(i) {
+                    self.cfg.appearance = sk.look.clone();
+                    self.cfg.skin = sk.name.clone();
+                    replay = true;
+                }
+            }
+            Act::SaveSkin => {
+                if let Some(name) = skins::save_new(&self.cfg.appearance) {
+                    self.cfg.skin = name.clone();
+                    self.skins = skins::all();
+                    self.info("Skin saved", &format!("\"{name}\" is in the skins folder. Share the .toml file with friends!"), None);
+                }
+            }
+            Act::DeleteSkin(i) => {
+                if let Some(sk) = self.skins.get(i) {
+                    if !sk.builtin {
+                        skins::delete(&sk.name.clone());
+                        self.skins = skins::all();
+                    }
+                }
+                save = false;
+            }
+            Act::OpenSkins => {
+                let _ = std::fs::create_dir_all(config::skins_dir());
+                shell_open(&config::skins_dir().display().to_string(), None);
+                self.skins = skins::all();
+                save = false;
+            }
+            Act::Layout(i) => {
+                self.cfg.appearance.layout = ["card", "pill", "minimal", "bubble"][i as usize % 4].into();
+                self.cfg.skin = "Custom".into();
+                replay = true;
+            }
+            Act::Font(d) => {
+                let cur = skins::FONTS.iter().position(|f| *f == self.cfg.appearance.font).unwrap_or(0) as i32;
+                let n = skins::FONTS.len() as i32;
+                self.cfg.appearance.font = skins::FONTS[((cur + d) % n + n) as usize % n as usize].into();
+                self.cfg.skin = "Custom".into();
+            }
+            Act::Color(slot, c) => {
+                let a = &mut self.cfg.appearance;
+                match slot {
+                    0 => {
+                        let op = config::parse_color(&a.background).3;
+                        a.background = config::with_opacity(&c, op);
+                    }
+                    1 => a.border = c,
+                    2 => a.text = c,
+                    _ => a.muted = c,
+                }
+                self.cfg.skin = "Custom".into();
+            }
+            Act::Palette(i) => {
+                if let Some((_, p)) = skins::palettes().get(i) {
+                    self.cfg.appearance.accents = p.clone();
+                    self.cfg.skin = "Custom".into();
+                }
+            }
+            Act::Anim(i) => {
+                self.cfg.effects.animation = ["slide", "pop", "fade", "bounce", "drop"][i as usize % 5].into();
+                replay = true;
+            }
+            Act::Sound(i) => {
+                if i == 4 {
+                    let owner = self.settings.as_ref().map(|s| s.ps.panel.hwnd).unwrap_or(self.main);
+                    match pick_wav(owner) {
+                        Some(f) => {
+                            self.cfg.effects.sound_file = f;
+                            self.cfg.effects.sound = "custom".into();
+                        }
+                        None => return,
+                    }
+                } else {
+                    self.cfg.effects.sound = SOUNDS[i as usize].into();
+                }
+                play_sound(&self.cfg);
+            }
+            Act::CycleSound => {
+                let cur = SOUNDS.iter().position(|s| *s == self.cfg.effects.sound).unwrap_or(0);
+                let mut next = (cur + 1) % SOUNDS.len();
+                if next == 4 && self.cfg.effects.sound_file.is_empty() {
+                    next = 0;
+                }
+                self.cfg.effects.sound = SOUNDS[next].into();
+                play_sound(&self.cfg);
+            }
+            Act::RuleMute(app) => {
+                let r = self.cfg.rule_mut(&app);
+                r.mute = !r.mute;
+                self.cfg.tidy_rules();
+            }
+            Act::RuleAccent(app) => {
+                let accents = self.cfg.appearance.accents.clone();
+                let r = self.cfg.rule_mut(&app);
+                let idx = r.accent.as_ref().and_then(|a| accents.iter().position(|x| x == a));
+                r.accent = match idx {
+                    None => accents.first().cloned(),
+                    Some(i) if i + 1 < accents.len() => Some(accents[i + 1].clone()),
+                    Some(_) => None,
+                };
+                self.cfg.tidy_rules();
+                if let Some(s) = self.settings.as_mut() {
+                    s.preview_app = Some(app);
+                }
+            }
+            Act::RuleDuration(app) => {
+                let steps: [Option<f32>; 6] = [None, Some(3.0), Some(8.0), Some(15.0), Some(0.0), None];
+                let r = self.cfg.rule_mut(&app);
+                let i = steps.iter().position(|s| *s == r.duration_secs).unwrap_or(0);
+                r.duration_secs = steps[(i + 1) % 5];
+                self.cfg.tidy_rules();
+            }
+            Act::Test => {
+                self.test_popup();
+                save = false;
+            }
+            Act::OpenSettings => {
+                self.close_menu();
+                self.open_settings();
+                return;
+            }
+            Act::OpenToml => {
+                shell_open(&config::config_path().display().to_string(), None);
+                save = false;
+            }
+            Act::Reload => {
+                self.reload();
+                return;
+            }
+            Act::OpenGithub => {
+                shell_open(GITHUB, None);
+                save = false;
+            }
+            Act::OpenWinSettings => {
+                shell_open("ms-settings:notifications", None);
+                save = false;
+            }
+            Act::Reset => {
+                let known = std::mem::take(&mut self.cfg.known_apps);
+                self.cfg = Config::default();
+                self.cfg.known_apps = known;
+                replay = true;
+            }
+            Act::Quit => unsafe {
+                let _ = DestroyWindow(self.main);
+                return;
+            },
+            Act::Replay => {
+                replay = true;
+                save = false;
+            }
+        }
+        self.after_change(save);
+        if replay {
+            self.replay_preview();
+        }
+    }
+
+    fn slider_to(&mut self, n: Num, track: (f32, f32), mx: f32) {
+        let (lo, hi, _) = num_range(n);
+        let f = ((mx - track.0) / (track.1 - track.0)).clamp(0.0, 1.0);
+        let before = num_get(&self.cfg, n);
+        num_set(&mut self.cfg, n, lo + f * (hi - lo));
+        if num_get(&self.cfg, n) != before {
+            if matches!(n, Num::Width | Num::Radius | Num::TitleSize | Num::BodySize | Num::BodyLines | Num::Opacity) {
+                self.cfg.skin = "Custom".into();
+            }
+            self.after_change(false);
+        }
+    }
+
+    // ------------------------------------------------------------ panels
+
+    pub fn close_menu(&mut self) {
+        MENU_HWND.store(0, Ordering::Relaxed);
+        set_mouse_hook(false);
+        if self.menu.take().is_some() {
+            self.menu_closed = Instant::now();
+        }
+        self.menu_pinned = false;
+        MENU_PINNED.store(false, Ordering::Relaxed);
+    }
+
+    pub fn menu_opened(&mut self, hwnd: HWND) {
+        MENU_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        set_mouse_hook(true);
+    }
+
+    fn set_pinned(&mut self, on: bool) {
+        self.menu_pinned = on;
+        MENU_PINNED.store(on, Ordering::Relaxed);
+        if let Some(m) = self.menu.as_mut() {
+            m.animating = true;
+        }
+        self.ensure_timer();
+    }
+
+    fn panel_kind(&self, hwnd: HWND) -> u8 {
+        if self.menu.as_ref().map(|m| m.panel.hwnd == hwnd).unwrap_or(false) {
+            1
+        } else if self.settings.as_ref().map(|s| s.ps.panel.hwnd == hwnd).unwrap_or(false) {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn ps_mut(&mut self, kind: u8) -> Option<&mut PanelState> {
+        match kind {
+            1 => self.menu.as_mut(),
+            2 => self.settings.as_mut().map(|s| &mut s.ps),
+            _ => None,
+        }
+    }
+
+    fn redraw(&mut self, kind: u8) {
+        match kind {
+            1 => self.draw_menu(),
+            2 => self.draw_settings(),
+            _ => {}
+        }
     }
 }
 
@@ -474,17 +1121,14 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
             with_app(|app| {
                 if let Some(i) = app.index_of(hwnd) {
-                    let (l, t, r, b) = app.gfx.close_rect(&app.cfg);
+                    let s = app.gfx.scale * SHADOW;
+                    let ch = app.cards[i].h as f32 - s * 2.0;
+                    let (l, t, r, b) = app.gfx.close_rect(&app.cfg, ch);
                     let c = &mut app.cards[i];
                     c.hover = true;
                     c.close_hover = x >= l && x <= r && y >= t && y <= b;
                     if !c.tracking {
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
+                        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                         let _ = TrackMouseEvent(&mut tme);
                         c.tracking = true;
                     }
@@ -511,7 +1155,11 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let open = !app.cards[i].close_hover && app.cfg.behavior.open_app_on_click;
                 let aumid = app.cards[i].notif.aumid.clone();
                 app.dismiss(i);
-                if open && !aumid.is_empty() { Some(aumid) } else { None }
+                if open && !aumid.is_empty() {
+                    Some(aumid)
+                } else {
+                    None
+                }
             })
             .flatten();
             if let Some(a) = target {
@@ -536,64 +1184,206 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-fn show_menu(hwnd: HWND) {
-    let (paused, startup) = (with_app(|a| a.paused).unwrap_or(false), startup_enabled());
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let flag = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TEST, w!("Show a test popup"));
-        let _ = AppendMenuW(menu, flag(paused), MENU_PAUSE, w!("Pause popups"));
-        let _ = AppendMenuW(menu, flag(startup), MENU_STARTUP, w!("Start with Windows"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Edit settings"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_RELOAD, w!("Reload settings"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_ACCESS, w!("Windows notification settings"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Hush"));
+fn mouse_of(lp: LPARAM, scale: f32) -> (f32, f32) {
+    let x = (lp.0 & 0xffff) as i16 as f32;
+    let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+    (x / scale, y / scale)
+}
 
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, hwnd, None);
-        let _ = DestroyMenu(menu);
-
-        match cmd.0 as usize {
-            MENU_TEST => {
-                with_app(|a| {
-                    let was = a.paused;
-                    a.paused = false;
-                    a.add(
-                        Notif {
-                            id: 0,
-                            app: "Hush".into(),
-                            aumid: String::new(),
-                            title: "Looking good ✨".into(),
-                            body: "This is a test popup. Hover to pause it, click to dismiss, edit hush.toml to restyle.".into(),
-                        },
-                        a.cfg.behavior.duration_secs,
-                    );
-                    a.paused = was;
+/// Shared window procedure for the tray menu and the settings window.
+unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                let scale = app.gfx.scale;
+                let p = mouse_of(lp, scale);
+                if let Some((n, track)) = app.drag {
+                    app.slider_to(n, track, p.0);
+                }
+                let Some(ps) = app.ps_mut(kind) else { return };
+                ps.mouse = p;
+                if !ps.tracking {
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut tme);
+                    ps.tracking = true;
+                }
+                let hov = hit_at(&ps.hits, p).map(|h| h.act.clone());
+                if hov != ps.hover {
+                    ps.hover = hov;
+                    ps.animating = true;
+                    app.ensure_timer();
+                    app.redraw(kind);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                if let Some(ps) = app.ps_mut(kind) {
+                    ps.mouse = (-1.0, -1.0);
+                    ps.hover = None;
+                    ps.tracking = false;
+                    ps.animating = true;
+                }
+                app.ensure_timer();
+                app.redraw(kind);
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let drag_window = with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                let scale = app.gfx.scale;
+                let p = mouse_of(lp, scale);
+                let Some(ps) = app.ps_mut(kind) else { return false };
+                let hit = hit_at(&ps.hits, p).map(|h| (h.act.clone(), h.track));
+                ps.pressed = hit.as_ref().map(|h| h.0.clone());
+                match hit {
+                    Some((Act::Slider(n), Some(track))) => {
+                        app.drag = Some((n, track));
+                        SetCapture(hwnd);
+                        app.slider_to(n, track, p.0);
+                        false
+                    }
+                    Some((Act::DragWindow, _)) => true,
+                    _ => false,
+                }
+            })
+            .unwrap_or(false);
+            if drag_window {
+                let _ = ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let act = with_app(|app| {
+                if app.drag.take().is_some() {
+                    let _ = ReleaseCapture();
+                    config::save(&app.cfg);
+                    app.replay_preview();
+                    return None;
+                }
+                let kind = app.panel_kind(hwnd);
+                let scale = app.gfx.scale;
+                let p = mouse_of(lp, scale);
+                let ps = app.ps_mut(kind)?;
+                let up = hit_at(&ps.hits, p).map(|h| h.act.clone());
+                let down = ps.pressed.take();
+                if up.is_some() && up == down {
+                    up
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(a) = act {
+                with_app(|app| app.apply(a));
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            // empty header space acts as a title bar, so the window drags natively
+            let mut pt = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            let drag = with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                let scale = app.gfx.scale;
+                let p = (pt.x as f32 / scale, pt.y as f32 / scale);
+                app.ps_mut(kind).map(|ps| matches!(hit_at(&ps.hits, p).map(|h| &h.act), Some(Act::DragWindow))).unwrap_or(false)
+            })
+            .unwrap_or(false);
+            LRESULT(if drag { HTCAPTION as isize } else { HTCLIENT as isize })
+        }
+        WM_ENTERSIZEMOVE => {
+            // dragging the menu pins it so it stays where you put it
+            with_app(|app| {
+                if app.panel_kind(hwnd) == 1 && !app.menu_pinned {
+                    app.set_pinned(true);
+                    app.draw_menu();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                if let Some(ps) = app.ps_mut(kind) {
+                    let (x, y) = ps.panel.pos();
+                    ps.panel.x = x;
+                    ps.panel.y = y;
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32;
+            with_app(|app| {
+                if let Some(s) = app.settings.as_mut() {
+                    let t = s.tab as usize % 8;
+                    s.scroll[t] = (s.scroll[t] - delta / 120.0 * 48.0).max(0.0);
+                    s.ps.animating = true;
+                }
+                app.ensure_timer();
+                app.draw_settings();
+            });
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wp.0 as u16 == VK_ESCAPE.0 {
+                with_app(|app| match app.panel_kind(hwnd) {
+                    1 => app.close_menu(),
+                    2 => app.settings = None,
+                    _ => {}
                 });
             }
-            MENU_PAUSE => {
-                with_app(|a| a.paused = !a.paused);
-            }
-            MENU_STARTUP => set_startup(!startup),
-            MENU_SETTINGS => shell_open(&config::config_path().display().to_string(), None),
-            MENU_RELOAD => {
-                with_app(|a| a.reload());
-            }
-            MENU_ACCESS => shell_open("ms-settings:notifications", None),
-            MENU_QUIT => {
-                let _ = DestroyWindow(hwnd);
-            }
-            _ => {}
+            LRESULT(0)
         }
+        WM_ACTIVATE => {
+            if (wp.0 & 0xffff) as u32 == WA_INACTIVE {
+                with_app(|app| {
+                    if app.panel_kind(hwnd) == 1 && !app.menu_pinned {
+                        app.close_menu();
+                    }
+                });
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_SETCURSOR => {
+            let hand = with_app(|app| {
+                let kind = app.panel_kind(hwnd);
+                app.ps_mut(kind).map(|ps| ps.hover.as_ref().map(|a| !matches!(a, Act::DragWindow | Act::None)).unwrap_or(false)).unwrap_or(false)
+            })
+            .unwrap_or(false);
+            if let Ok(c) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(Some(c));
+            }
+            LRESULT(1)
+        }
+        WM_CLOSE => {
+            with_app(|app| match app.panel_kind(hwnd) {
+                1 => app.close_menu(),
+                2 => app.settings = None,
+                _ => {}
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_CLOSE_MENU => {
+            with_app(|a| {
+                if !a.menu_pinned {
+                    a.close_menu();
+                }
+            });
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == TIMER_ID => {
             with_app(|a| a.tick());
             LRESULT(0)
@@ -602,8 +1392,17 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| {
                 let fresh: Vec<Notif> = a.rx.try_iter().collect();
                 let d = a.cfg.behavior.duration_secs;
+                let mut new_app = false;
                 for n in fresh {
-                    a.add(n, d);
+                    if !n.app.is_empty() && !a.cfg.known_apps.iter().any(|k| k.eq_ignore_ascii_case(&n.app)) {
+                        a.cfg.known_apps.push(n.app.clone());
+                        new_app = true;
+                    }
+                    a.add(n, d, false);
+                }
+                if new_app {
+                    config::save(&a.cfg);
+                    a.redraw_panels();
                 }
             });
             LRESULT(0)
@@ -623,7 +1422,15 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_TRAY => {
             let ev = (lp.0 & 0xffff) as u32;
             if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
-                show_menu(hwnd);
+                with_app(|a| {
+                    if a.menu.is_some() {
+                        a.close_menu();
+                    } else if a.menu_closed.elapsed().as_millis() > 250 {
+                        a.open_menu();
+                    }
+                });
+            } else if ev == WM_LBUTTONDBLCLK {
+                with_app(|a| a.open_settings());
             }
             LRESULT(0)
         }
@@ -635,12 +1442,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_DESTROY => {
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: 1,
-                ..Default::default()
-            };
+            set_mouse_hook(false);
+            with_app(|a| {
+                a.menu = None;
+                a.settings = None;
+            });
+            let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
             let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
             PostQuitMessage(0);
             LRESULT(0)
@@ -695,11 +1502,7 @@ fn request_access(main: HWND) {
     match listener.RequestAccessAsync() {
         Ok(op) => {
             let handler = AsyncOperationCompletedHandler::new(move |op: windows::core::Ref<windows_future::IAsyncOperation<UserNotificationListenerAccessStatus>>, status: AsyncStatus| {
-                let result = if status == AsyncStatus::Completed {
-                    op.as_ref().and_then(|o| o.GetResults().ok()).map(|s| s.0).unwrap_or(2)
-                } else {
-                    2
-                };
+                let result = if status == AsyncStatus::Completed { op.as_ref().and_then(|o| o.GetResults().ok()).map(|s| s.0).unwrap_or(2) } else { 2 };
                 unsafe {
                     let _ = PostMessageW(Some(HWND(main_raw as _)), WM_ACCESS, WPARAM(result as usize), LPARAM(0));
                 }
@@ -714,12 +1517,20 @@ fn request_access(main: HWND) {
 }
 
 fn main() {
+    // `hush.exe --shots <dir>` renders the menu, settings tabs and skins to PNGs (for docs).
+    let args: Vec<String> = std::env::args().collect();
+    let shots = args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1).cloned());
+
     unsafe {
-        // one copy at a time
-        let _mutex = CreateMutexW(None, true, w!("Local\\hush.single"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
-        }
+        let _mutex = if shots.is_none() {
+            let m = CreateMutexW(None, true, w!("Local\\hush.single"));
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                return;
+            }
+            Some(m)
+        } else {
+            None
+        };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = RoInitialize(RO_INIT_SINGLETHREADED);
 
@@ -741,28 +1552,27 @@ fn main() {
             ..Default::default()
         };
         RegisterClassExW(&card_class);
+        let panel_class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(panel_proc),
+            hInstance: inst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            lpszClassName: w!("hush.panel"),
+            ..Default::default()
+        };
+        RegisterClassExW(&panel_class);
 
-        let Ok(main) = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("hush.main"),
-            w!("hush"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            Some(inst),
-            None,
-        ) else {
+        let Ok(main) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("hush.main"), w!("hush"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None) else {
             log("could not create main window");
             return;
         };
+        MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
         let (cfg, cfg_err) = config::load();
         let scale = GetDpiForSystem() as f32 / 96.0;
-        let gfx = match Gfx::new(&cfg, scale) {
+        let gfx = match Gfx::new(scale) {
             Ok(g) => g,
             Err(e) => {
                 log(&format!("graphics init failed: {e}"));
@@ -771,9 +1581,11 @@ fn main() {
         };
 
         let (tx, rx) = channel();
-        let poll = cfg.behavior.poll_ms;
-        let main_raw = main.0 as isize;
-        std::thread::spawn(move || listener::run(tx, main_raw, poll));
+        if shots.is_none() {
+            let poll = cfg.behavior.poll_ms;
+            let main_raw = main.0 as isize;
+            std::thread::spawn(move || listener::run(tx, main_raw, poll));
+        }
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(App {
@@ -786,8 +1598,21 @@ fn main() {
                 timer_on: false,
                 last_tick: Instant::now(),
                 work: work_area(),
+                skins: skins::all(),
+                menu: None,
+                menu_pinned: false,
+                menu_closed: Instant::now(),
+                settings: None,
+                anims: HashMap::new(),
+                drag: None,
+                shown_today: 0,
             })
         });
+
+        if let Some(dir) = shots {
+            with_app(|a| settings::screenshots(a, &dir));
+            return;
+        }
 
         add_tray(main);
         with_app(|a| banner::set(a.cfg.behavior.hide_windows_banners, &a.cfg.behavior.windows_banner_titles));

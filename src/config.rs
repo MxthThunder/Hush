@@ -1,54 +1,14 @@
-//! Settings loaded from `hush.toml` next to the .exe.
+//! Settings in `hush.toml` next to the .exe. The settings window writes this
+//! file for you, so you rarely need to edit it by hand.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const DEFAULT_CONFIG: &str = r##"# Hush settings
-# Edit this file, then right-click the tray icon > "Reload settings".
-# Colours are "#rrggbb" or "#rrggbbaa".
-
-[appearance]
-width = 340              # card width in px (scaled for your display)
-corner_radius = 14       # 0 = square, 14 = soft, 22 = pill-ish
-font = "Segoe UI Variable Text"
-title_size = 13.5
-body_size = 12.5
-body_lines = 2           # max body lines before "..."
-show_avatar = true       # coloured circle with the app's first letter
-show_progress = true     # thin bar showing time left
-show_time = true
-
-# Pastel theme
-background = "#f3dff2f7" # lavender, slightly see-through
-border     = "#dab9d6"
-text       = "#2a2233"
-muted      = "#6b5a74"
-accents    = ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
-
-# Dark theme - uncomment these and comment out the pastel ones above
-# background = "#1e1b24f2"
-# border     = "#3a3344"
-# text       = "#f3eef7"
-# muted      = "#a99bb5"
-# accents    = ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
-
-[behavior]
-position = "bottom-right"   # bottom-right | top-right | bottom-left | top-left
-margin = 14                 # gap from the screen edge
-gap = 8                     # gap between stacked cards
-duration_secs = 5.0         # how long a card stays (pauses while hovered)
-max_visible = 4             # oldest card is pushed out beyond this
-open_app_on_click = true    # left-click opens the app that sent it
-remove_from_windows_on_dismiss = false  # also clear it from Notification Center
-poll_ms = 400               # how often to check for new notifications
-ignore_apps = []            # app names to skip, e.g. ["Windows Security"]
-hide_windows_banners = true # push Windows' own banner off-screen so only Hush shows
-windows_banner_titles = ["New notification"]  # banner window title (change if Windows isn't in English)
-"##;
-
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Appearance {
+    /// card | pill | minimal | bubble
+    pub layout: String,
     pub width: f32,
     pub corner_radius: f32,
     pub font: String,
@@ -56,8 +16,10 @@ pub struct Appearance {
     pub body_size: f32,
     pub body_lines: u32,
     pub show_avatar: bool,
+    pub app_icons: bool,
     pub show_progress: bool,
     pub show_time: bool,
+    pub shadow: bool,
     pub background: String,
     pub border: String,
     pub text: String,
@@ -68,6 +30,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            layout: "card".into(),
             width: 340.0,
             corner_radius: 14.0,
             font: "Segoe UI Variable Text".into(),
@@ -75,21 +38,39 @@ impl Default for Appearance {
             body_size: 12.5,
             body_lines: 2,
             show_avatar: true,
+            app_icons: true,
             show_progress: true,
             show_time: true,
+            shadow: true,
             background: "#f3dff2f7".into(),
             border: "#dab9d6".into(),
             text: "#2a2233".into(),
             muted: "#6b5a74".into(),
-            accents: ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            accents: strs(&["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]),
         }
     }
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Effects {
+    /// slide | pop | fade | bounce | drop
+    pub animation: String,
+    /// 0.5 = slow, 1 = normal, 2 = fast
+    pub speed: f32,
+    /// off | soft | chime | mail | custom
+    pub sound: String,
+    /// .wav file used when sound = "custom"
+    pub sound_file: String,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self { animation: "slide".into(), speed: 1.0, sound: "off".into(), sound_file: String::new() }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Behavior {
     pub position: String,
@@ -123,11 +104,74 @@ impl Default for Behavior {
     }
 }
 
-#[derive(Deserialize, Clone, Default)]
+/// Per-app overrides. Anything left out uses the normal setting.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Rule {
+    pub app: String,
+    /// don't show cards from this app at all
+    pub mute: bool,
+    /// fixed accent colour instead of the automatic one
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// seconds; 0 = stays until you dismiss it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f32>,
+    /// no Hush sound for this app
+    pub silent: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
+    /// name of the skin last picked (just a label)
+    pub skin: String,
     pub appearance: Appearance,
+    pub effects: Effects,
     pub behavior: Behavior,
+    pub rules: Vec<Rule>,
+    /// apps that have sent notifications, shown in Settings > Apps
+    pub known_apps: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            skin: "Pastel".into(),
+            appearance: Appearance::default(),
+            effects: Effects::default(),
+            behavior: Behavior::default(),
+            rules: vec![],
+            known_apps: vec![],
+        }
+    }
+}
+
+impl Config {
+    pub fn rule(&self, app: &str) -> Option<&Rule> {
+        self.rules.iter().find(|r| r.app.eq_ignore_ascii_case(app))
+    }
+
+    pub fn rule_mut(&mut self, app: &str) -> &mut Rule {
+        if let Some(i) = self.rules.iter().position(|r| r.app.eq_ignore_ascii_case(app)) {
+            return &mut self.rules[i];
+        }
+        self.rules.push(Rule { app: app.to_string(), ..Default::default() });
+        self.rules.last_mut().unwrap()
+    }
+
+    /// Drops rules that no longer change anything.
+    pub fn tidy_rules(&mut self) {
+        self.rules.retain(|r| r.mute || r.silent || r.accent.is_some() || r.duration_secs.is_some());
+    }
+
+    pub fn is_muted(&self, app: &str) -> bool {
+        self.behavior.ignore_apps.iter().any(|a| a.eq_ignore_ascii_case(app)) || self.rule(app).map(|r| r.mute).unwrap_or(false)
+    }
+}
+
+pub fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -141,12 +185,29 @@ pub fn config_path() -> PathBuf {
     exe_dir().join("hush.toml")
 }
 
+pub fn skins_dir() -> PathBuf {
+    exe_dir().join("skins")
+}
+
+const HEADER: &str = "# Hush settings. Click the tray icon > Customise to change these with\n\
+# a live preview. You can also edit this file and pick \"Reload settings\".\n\
+# Colours are \"#rrggbb\" or \"#rrggbbaa\" (aa = opacity).\n\n";
+
+pub fn save(cfg: &Config) {
+    match toml::to_string_pretty(cfg) {
+        Ok(text) => {
+            let _ = std::fs::write(config_path(), format!("{HEADER}{text}"));
+        }
+        Err(e) => crate::log(&format!("could not save settings: {e}")),
+    }
+}
+
 /// Loads the config, writing the default file first if it doesn't exist.
 /// Returns the config plus an error message if the file couldn't be parsed.
 pub fn load() -> (Config, Option<String>) {
     let path = config_path();
     if !path.exists() {
-        let _ = std::fs::write(&path, DEFAULT_CONFIG);
+        save(&Config::default());
     }
     match std::fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
@@ -166,4 +227,16 @@ pub fn parse_color(s: &str) -> (f32, f32, f32, f32) {
         8 => (byte(0), byte(2), byte(4), byte(6)),
         _ => (1.0, 0.0, 1.0, 1.0),
     }
+}
+
+/// Same colour with a new opacity (0..1).
+pub fn with_opacity(s: &str, a: f32) -> String {
+    let h = s.trim().trim_start_matches('#');
+    let rgb = h.get(0..6).unwrap_or("ffffff");
+    format!("#{rgb}{:02x}", (a.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Same colour without opacity, for comparing swatches.
+pub fn rgb_of(s: &str) -> String {
+    s.trim().trim_start_matches('#').get(0..6).unwrap_or("").to_ascii_lowercase()
 }
