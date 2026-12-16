@@ -26,6 +26,8 @@ Grab **`hush.exe`** from the [Releases](../../releases) page, or build it yourse
 
 ## Setup (2 minutes)
 
+> Using an older Hush or notipop? Quit it from its tray icon first.
+
 1. **Put `hush.exe` in its own folder**, e.g. `C:\Users\<you>\hush\`.
    Its settings file `hush.toml` is created next to it on first run.
 2. **Turn on notification access:** go to
@@ -55,10 +57,18 @@ Click **More info > Run anyway**.
 
 | Action | What happens |
 |---|---|
-| Hover | Pauses the timer and shows a close (x) button |
-| Left-click | Opens the app that sent the notification |
-| Right-click / middle-click | Closes the card |
+| Hover | Pauses the timer, **grows the card to show the whole message**, and shows **Reply** and **Open app** buttons |
+| Reply | Opens Notification Center, where the same notification has its Reply box and buttons |
+| Open app / left-click | Opens the app that sent the notification |
+| x / right-click / middle-click | Closes the card |
 | Thin bar | Shows how much time the card has left |
+
+### Replying
+
+Windows only lets its own notification panels use an app's Reply box. Hush
+can't draw a working reply box itself, so **Reply** jumps you straight to the
+notification in Notification Center (the same as clicking the clock), where
+you can type your reply. Windows' own pop-up banner stays hidden.
 
 ---
 
@@ -68,7 +78,7 @@ Click the tray icon for a compact pastel menu:
 
 - **On/off switch** in the header to pause popups
 - **Skin dots**: one click to switch look
-- **Corner picker** and a **Stay** slider for how long cards stay
+- **Position picker** (9 spots: top, middle or bottom × left, centre or right) and a **Stay** slider
 - Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
 - **Sound**: click to cycle Off / Soft / Chime / Mail / your own file
 - **Test**, **Customise** and **Quit**
@@ -89,7 +99,7 @@ saved as you go. Click the preview to replay the animation.
 | **Colours** | Background (with opacity), border, text, secondary text, accent palette |
 | **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), speed, how long cards stay (or until closed), cards at once, sound |
 | **Apps** | Per app: its own colour, how long its cards stay, mute it |
-| **Behaviour** | Corner, edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows |
+| **Behaviour** | Position (any of 9 spots), edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows |
 | **About** | Edit `hush.toml`, reload, GitHub page, reset to defaults |
 
 ## Skins
@@ -114,6 +124,21 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 - Emojis show in black and white.
 - The Glass skin is see-through but can't blur what's behind it.
 - If something goes wrong, check `hush.log` in the same folder.
+
+## Privacy & safety
+
+- Hush runs entirely on your PC. It has no network code: nothing is sent anywhere.
+- It reads notifications only through Windows' official notification access,
+  which you switch on and can switch off at any time in Settings.
+- Notification text is never written to disk. `hush.log` only records errors.
+- It needs no admin rights. The only system change is the optional
+  **Start with Windows** entry in your own (current user) startup list.
+- While the tray menu is open, Hush watches mouse clicks (not keys) so it can
+  close when you click elsewhere. That stops as soon as the menu closes.
+- Only Windows' own system folder is used for loading system DLLs, and cards
+  only ever open the app that sent them.
+- The exe isn't code-signed, so SmartScreen may warn the first time. The source
+  is all here, and the release exe is built by GitHub Actions from it.
 
 ## Uninstall
 

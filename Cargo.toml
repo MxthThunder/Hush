@@ -1,8 +1,13 @@
 [package]
 name = "hush"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Compact, rounded, customisable popups for Windows notifications"
+
+build = "build.rs"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
