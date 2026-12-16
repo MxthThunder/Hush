@@ -1,0 +1,41 @@
+# Hush settings
+# Edit this file, then right-click the tray icon > "Reload settings".
+# Colours are "#rrggbb" or "#rrggbbaa".
+
+[appearance]
+width = 340              # card width in px (scaled for your display)
+corner_radius = 14       # 0 = square, 14 = soft, 22 = pill-ish
+font = "Segoe UI Variable Text"
+title_size = 13.5
+body_size = 12.5
+body_lines = 2           # max body lines before "..."
+show_avatar = true       # coloured circle with the app's first letter
+show_progress = true     # thin bar showing time left
+show_time = true
+
+# Pastel theme
+background = "#f3dff2f7" # lavender, slightly see-through
+border     = "#dab9d6"
+text       = "#2a2233"
+muted      = "#6b5a74"
+accents    = ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
+
+# Dark theme - uncomment these and comment out the pastel ones above
+# background = "#1e1b24f2"
+# border     = "#3a3344"
+# text       = "#f3eef7"
+# muted      = "#a99bb5"
+# accents    = ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
+
+[behavior]
+position = "bottom-right"   # bottom-right | top-right | bottom-left | top-left
+margin = 14                 # gap from the screen edge
+gap = 8                     # gap between stacked cards
+duration_secs = 5.0         # how long a card stays (pauses while hovered)
+max_visible = 4             # oldest card is pushed out beyond this
+open_app_on_click = true    # left-click opens the app that sent it
+remove_from_windows_on_dismiss = false  # also clear it from Notification Center
+poll_ms = 400               # how often to check for new notifications
+ignore_apps = []            # app names to skip, e.g. ["Windows Security"]
+hide_windows_banners = true # push Windows' own banner off-screen so only Hush shows
+windows_banner_titles = ["New notification"]  # banner window title (change if Windows isn't in English)
