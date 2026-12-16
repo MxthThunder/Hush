@@ -1,0 +1,21 @@
+# Hush skin. Put this file in the "skins" folder next to hush.exe to use it.
+name = "Lavender pill"
+
+[appearance]
+layout = "pill"
+width = 380.0
+corner_radius = 24.0
+font = "Segoe UI Variable Text"
+title_size = 13.0
+body_size = 12.0
+body_lines = 1
+show_avatar = true
+app_icons = true
+show_progress = true
+show_time = true
+shadow = true
+background = "#f3dff2f5"
+border = "#d1c3eb"
+text = "#2a2233"
+muted = "#6b5a74"
+accents = ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]
