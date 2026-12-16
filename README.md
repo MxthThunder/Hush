@@ -4,7 +4,8 @@
 by Freddy Matthew R
 
 Hush replaces Windows' plain notification banners with small pastel cards in the
-corner of your screen. It's a single ~500 KB app written in Rust, and it uses very
+corner of your screen, with a custom tray menu and a settings window with live
+preview. It's a single ~700 KB app written in Rust, and it uses very
 little memory. Notification Center still keeps your full notification history.
 
 ---
@@ -17,7 +18,8 @@ Grab **`hush.exe`** from the [Releases](../../releases) page, or build it yourse
 | File | What it is |
 |---|---|
 | `hush.exe` | The app. This is the only file you need to run it. |
-| `hush.toml` | Settings (colours, size, position and so on). Created automatically on first run if missing. |
+| `hush.toml` | Settings. Created next to the exe on first run, and saved by the settings window. |
+| `skins/` | Your own skins (optional). One example skin is included. |
 | `src/` | The Rust source code. |
 
 ---
@@ -29,11 +31,11 @@ Grab **`hush.exe`** from the [Releases](../../releases) page, or build it yourse
 2. **Turn on notification access:** go to
    **Settings > Privacy & security > Notifications** and switch on
    **"Allow apps to access your notifications"**.
-3. **Run `hush.exe`.** A small white app icon appears in the tray (click the
+3. **Run `hush.exe`.** A small app icon appears in the tray (click the
    **^** arrow next to the clock if you can't see it).
-4. **Test it:** right-click the tray icon > **Show a test popup**. A lavender card
+4. **Test it:** click the tray icon > **Test**. A lavender card
    should slide in at the bottom-right.
-5. **Start automatically:** right-click the tray icon > **Start with Windows**.
+5. **Start automatically:** click the tray icon and turn on **Start with Windows**.
 
 Windows may show a SmartScreen warning the first time, because the app isn't signed.
 Click **More info > Run anyway**.
@@ -55,59 +57,52 @@ Click **More info > Run anyway**.
 |---|---|
 | Hover | Pauses the timer and shows a close (x) button |
 | Left-click | Opens the app that sent the notification |
-| Right-click / middle-click | Dismisses the card |
-| Thin bar at the bottom | Shows how much time the card has left |
-
-## Tray menu (right-click the tray icon)
-
-- **Show a test popup**
-- **Pause popups**: stop showing cards for a while
-- **Start with Windows**: run automatically when you log in
-- **Edit settings** / **Reload settings**
-- **Windows notification settings**
-- **Quit Hush**
+| Right-click / middle-click | Closes the card |
+| Thin bar | Shows how much time the card has left |
 
 ---
 
-## Customising
+## The tray menu
 
-Open `hush.toml` (tray > **Edit settings**), change values, save, then tray >
-**Reload settings**. No restart needed.
+Click the tray icon for a compact pastel menu:
 
-**Appearance**
+- **On/off switch** in the header to pause popups
+- **Skin dots**: one click to switch look
+- **Corner picker** and a **Stay** slider for how long cards stay
+- Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
+- **Sound**: click to cycle Off / Soft / Chime / Mail / your own file
+- **Test**, **Customise** and **Quit**
 
-| Setting | What it does | Default |
-|---|---|---|
-| `width` | Card width in px | `340` |
-| `corner_radius` | 0 = square, 14 = soft, 22 = very round | `14` |
-| `font` | Any installed font | `Segoe UI Variable Text` |
-| `title_size`, `body_size` | Text sizes | `13.5`, `12.5` |
-| `body_lines` | Max lines of message text | `2` |
-| `show_avatar` | Coloured circle with the app's first letter | `true` |
-| `show_progress` | Time-left bar | `true` |
-| `show_time` | Time in the corner | `true` |
-| `background`, `border`, `text`, `muted` | Colours, `#rrggbb` or `#rrggbbaa` | Pastel theme |
-| `accents` | Avatar/bar colours, picked per app | Pastel palette |
+It closes when you click outside it or press Esc. Drag its header to move it;
+that pins it as a little floating panel (or use the **Pin** button).
+Double-click the tray icon to jump straight to Customise.
 
-A dark theme is included in the settings file. Uncomment those lines to use it.
+## Customise (settings window)
 
-**Behaviour**
+Every change shows up instantly in the **live preview** on the right, and is
+saved as you go. Click the preview to replay the animation.
 
-| Setting | What it does | Default |
-|---|---|---|
-| `position` | `bottom-right`, `top-right`, `bottom-left`, `top-left` | `bottom-right` |
-| `margin` | Distance from the screen edge | `14` |
-| `gap` | Space between stacked cards | `8` |
-| `duration_secs` | How long a card stays | `5` |
-| `max_visible` | Most cards shown at once | `4` |
-| `open_app_on_click` | Left-click opens the app | `true` |
-| `remove_from_windows_on_dismiss` | Also clear it from Notification Center | `false` |
-| `ignore_apps` | Apps to skip, e.g. `["WhatsApp"]` | none |
-| `hide_windows_banners` | Push Windows' own banner off-screen | `true` |
-| `windows_banner_titles` | Banner window title (change if Windows isn't in English) | `["New notification"]` |
+| Tab | What you can change |
+|---|---|
+| **Skins** | 9 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono). **Save current look** makes your own skin |
+| **Look** | Layout (Card, Pill, Minimal, Bubble), font, width, corners, text sizes, message lines, app badge, real app icons, time bar, clock, shadow |
+| **Colours** | Background (with opacity), border, text, secondary text, accent palette |
+| **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), speed, how long cards stay (or until closed), cards at once, sound |
+| **Apps** | Per app: its own colour, how long its cards stay, mute it |
+| **Behaviour** | Corner, edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows |
+| **About** | Edit `hush.toml`, reload, GitHub page, reset to defaults |
 
-**Tip:** to keep WhatsApp's quick-reply banner, add it to `ignore_apps` and set
-`hide_windows_banners = false`.
+## Skins
+
+Skins are small `.toml` files in the `skins` folder next to `hush.exe`.
+**Save current look** writes one for you. Share the file, and anyone can drop
+it into their own `skins` folder; it shows up in the Skins tab and the menu.
+
+## Settings file
+
+Everything is stored in `hush.toml` next to the exe. You normally don't need to
+touch it, but you can edit it and pick **About > Reload settings**. Apps you
+haven't customised can also be listed in `ignore_apps` to hide them.
 
 ---
 
@@ -117,11 +112,12 @@ A dark theme is included in the settings file. Uncomment those lines to use it.
   Hush. Windows doesn't allow that. Clicking a card opens the app instead.
 - Images inside notifications aren't shown, only the app name, title and text.
 - Emojis show in black and white.
+- The Glass skin is see-through but can't blur what's behind it.
 - If something goes wrong, check `hush.log` in the same folder.
 
 ## Uninstall
 
-Tray > uncheck **Start with Windows**, then tray > **Quit Hush**, and delete the
+Tray > turn off **Start with Windows**, then tray > **Quit**, and delete the
 folder.
 
 ---
@@ -136,4 +132,4 @@ cargo build --release
 
 The app is written in Rust using Microsoft's `windows` crate:
 `UserNotificationListener` reads notifications, Direct2D and DirectWrite draw the
-cards, and a WinEvent hook hides Windows' banner.
+cards, the menu and the settings window, and a WinEvent hook hides Windows' banner.
