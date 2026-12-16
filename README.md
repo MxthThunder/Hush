@@ -12,15 +12,17 @@ little memory. Notification Center still keeps your full notification history.
 
 ## Download
 
-Grab **`hush.exe`** from the [Releases](../../releases) page, or build it yourself
-(see [Building from source](#building-from-source)).
+**Just one file:** download **[`hush.exe`](../../releases/latest/download/hush.exe)**
+from the [latest release](../../releases/latest). That's it — no installer, nothing else to grab.
 
-| File | What it is |
+On first run Hush creates everything else next to itself:
+
+| Created automatically | What it is |
 |---|---|
-| `hush.exe` | The app. This is the only file you need to run it. |
-| `hush.toml` | Settings. Created next to the exe on first run, and saved by the settings window. |
-| `skins/` | Your own skins (optional). One example skin is included. |
-| `src/` | The Rust source code. |
+| `hush.toml` | Your settings, saved by the Customise window. |
+| `skins/` | Your own skins. Comes with one example, "Lavender pill". |
+
+Want to build it yourself instead? See [Building from source](#building-from-source).
 
 ---
 
@@ -28,12 +30,12 @@ Grab **`hush.exe`** from the [Releases](../../releases) page, or build it yourse
 
 > Using an older Hush or notipop? Quit it from its tray icon first.
 
-1. **Put `hush.exe` in its own folder**, e.g. `C:\Users\<you>\hush\`.
-   Its settings file `hush.toml` is created next to it on first run.
-2. **Turn on notification access:** go to
-   **Settings > Privacy & security > Notifications** and switch on
-   **"Allow apps to access your notifications"**.
-3. **Run `hush.exe`.** A small app icon appears in the tray (click the
+1. **Put `hush.exe` in its own folder**, e.g. `C:\Users\<you>\Hush\`
+   (not Downloads — your settings are kept next to it).
+2. **Run `hush.exe`** and click **Allow** when Windows asks to let Hush read
+   your notifications. (If you missed it: **Settings > Privacy & security >
+   Notifications** > turn on **"Allow apps to access your notifications"**.)
+3. **Find the tray icon.** A small app icon appears in the tray (click the
    **^** arrow next to the clock if you can't see it).
 4. **Test it:** click the tray icon > **Test**. A lavender card
    should slide in at the bottom-right.

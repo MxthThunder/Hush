@@ -2,8 +2,8 @@
 1 ICON "assets/hush.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,3,0,0
-PRODUCTVERSION 0,3,0,0
+FILEVERSION 0,3,1,0
+PRODUCTVERSION 0,3,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,12 +13,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Freddy Matthew R"
       VALUE "FileDescription", "Hush - notification popups"
-      VALUE "FileVersion", "0.3.0"
+      VALUE "FileVersion", "0.3.1"
       VALUE "InternalName", "hush"
       VALUE "LegalCopyright", "MIT License, Freddy Matthew R"
       VALUE "OriginalFilename", "hush.exe"
       VALUE "ProductName", "Hush"
-      VALUE "ProductVersion", "0.3.0"
+      VALUE "ProductVersion", "0.3.1"
     END
   END
   BLOCK "VarFileInfo"
