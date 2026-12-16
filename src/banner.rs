@@ -75,19 +75,18 @@ unsafe extern "system" fn on_event(
     if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() {
         return;
     }
-    let hide = STATE.with(|s| {
-        let Ok(mut s) = s.try_borrow_mut() else { return false };
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
         let s = &mut *s;
-        is_banner(hwnd, &s.titles, &mut s.logged)
+        if !is_banner(hwnd, &s.titles, &mut s.logged) {
+            return;
+        }
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        if r.left > OFF / 2 {
+            let _ = SetWindowPos(hwnd, None, OFF, OFF, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
     });
-    if !hide {
-        return;
-    }
-    let mut r = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut r);
-    if r.left > OFF / 2 {
-        let _ = SetWindowPos(hwnd, None, OFF, OFF, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    }
 }
 
 /// Starts (or stops, with `on = false`) hiding Windows' banners.

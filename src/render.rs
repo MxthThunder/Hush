@@ -37,6 +37,7 @@ pub struct DrawState<'a> {
     pub close_hover: bool,
     pub progress: f32, // 1 = full time left, 0 = none
     pub zoom: f32,     // 1 = normal size (used by the "pop" animation)
+    pub button_hover: i8, // action button under the mouse: 0 Reply, 1 Open, -1 none
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -376,7 +377,25 @@ impl Gfx {
         }
         let text_h = self.px(17.0) + self.px(cfg.appearance.title_size * 1.45) + self.body_lines(cfg, notif) as f32 * self.body_line_h(cfg);
         let prog = if cfg.appearance.show_progress { self.px(6.0) } else { 0.0 };
-        (p * 2.0 + text_h + prog).max(p * 2.0 + self.avatar(cfg) + prog)
+        let actions = if cfg.appearance.actions { self.px(38.0) } else { 0.0 };
+        (p * 2.0 + text_h + prog).max(p * 2.0 + self.avatar(cfg) + prog) + actions
+    }
+
+    /// Reply and Open buttons along the bottom of an expanded card.
+    pub fn action_rects(&self, cfg: &Config, ch: f32) -> Vec<(f32, f32, f32, f32)> {
+        if !cfg.appearance.actions || self.layout(cfg) == "pill" {
+            return vec![];
+        }
+        let s = self.px(SHADOW);
+        let p = self.pad();
+        let prog = if cfg.appearance.show_progress { self.px(6.0) } else { 0.0 };
+        let b = s + ch - p - prog;
+        let t = b - self.px(28.0);
+        let l = self.text_left(cfg);
+        let r = s + self.card_width(cfg) - p;
+        let mid = (l + r) / 2.0;
+        let g = self.px(4.0);
+        vec![(l, t, mid - g, b), (mid + g, t, r, b)]
     }
 
     fn radius(&self, cfg: &Config, ch: f32) -> f32 {
@@ -443,14 +462,24 @@ impl Gfx {
         }
 
         // bubble tail, drawn before the body so the body covers its base
-        let bottom = !cfg.behavior.position.starts_with("top");
-        let right = !cfg.behavior.position.ends_with("left");
+        let (col, row) = crate::config::pos_grid(&cfg.behavior.position);
+        let bottom = row != 0;
+        let right = col != 0;
         let tail = if layout == "bubble" {
-            let tx = if right { card.right - radius - self.px(14.0) } else { card.left + radius + self.px(14.0) };
+            let tx = match col {
+                0 => card.left + radius + self.px(14.0),
+                2 => card.right - radius - self.px(14.0),
+                _ => (card.left + card.right) / 2.0,
+            };
             let tw = self.px(9.0);
             let th = self.px(8.0);
             let (by, ty) = if bottom { (card.bottom - 1.0, card.bottom + th) } else { (card.top + 1.0, card.top - th) };
-            let tip = if right { tx + tw * 0.8 } else { tx - tw * 0.8 };
+            let tip = match col {
+                0 => tx - tw * 0.8,
+                2 => tx + tw * 0.8,
+                _ => tx,
+            };
+            let _ = right;
             Some([(tx - tw, by), (tx + tw, by), (tip, ty)])
         } else {
             None
@@ -565,6 +594,22 @@ impl Gfx {
         if lines > 0 {
             let bh = lines as f32 * self.body_line_h(cfg);
             self.text(b, &st.notif.body, &self.body_f(cfg, true), rect(x, y, right_edge, y + bh), with_alpha(text, 0.85));
+        }
+
+        // Reply / Open buttons (expanded cards)
+        let btns = self.action_rects(cfg, ch);
+        if btns.len() == 2 {
+            let labels = [if crate::config::can_reply(&st.notif.app) { "Reply" } else { "Actions" }, "Open app"];
+            let f = self.fmt(&a.font, self.px(11.5), 600, false, Align::Center, true);
+            for (i, (l, t, r, bt)) in btns.iter().enumerate() {
+                let hot = st.button_hover == i as i8;
+                let rr = rect(*l, *t, *r, *bt);
+                let fill = if i == 0 { with_alpha(accent, if hot { 1.0 } else { 0.75 }) } else { with_alpha(muted, if hot { 0.22 } else { 0.12 }) };
+                self.fill_round(b, rr, self.px(8.0), fill);
+                self.stroke_round(b, rr, self.px(8.0), with_alpha(border, 0.9), self.px(1.0));
+                let ink = if i == 0 && luma(accent) > 0.55 { rgba(0.12, 0.1, 0.15, 1.0) } else if i == 0 { rgba(1.0, 1.0, 1.0, 1.0) } else { text };
+                self.text(b, labels[i], &f, rr, ink);
+            }
         }
 
         // time-left bar

@@ -69,10 +69,10 @@ pub fn build(app: &App, ui: &mut Ui) {
 
     // corner + time
     y += 66.0;
-    ui.section("Corner & time", ox + 18.0, y, 200.0);
+    ui.section("Position & time", ox + 18.0, y, 200.0);
     ui.position_picker(&app.cfg.behavior.position, ox + 18.0, y + 22.0, 96.0, 62.0);
     ui.slider(Num::Duration, "Stay", &num_label(&app.cfg, Num::Duration), num_frac(&app.cfg, Num::Duration), ox + 128.0, y + 26.0, W - 146.0);
-    let note = format!("{} · {}", cap(&app.cfg.effects.animation), cap(&app.cfg.appearance.layout));
+    let note = format!("{} · {}", crate::config::pos_label(&app.cfg.behavior.position), cap(&app.cfg.effects.animation));
     ui.text(&note, ox + 128.0, y + 68.0, W - 146.0, 16.0, 10.5, 500, t.muted, Align::Left);
 
     // toggles

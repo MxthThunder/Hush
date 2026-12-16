@@ -137,11 +137,18 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     let ch_px = ui.g.card_height(cfg, &notif) + ui.g.px(SHADOW) * 2.0;
     let f = ((w - 16.0) / (cw_px / s)).min(1.0);
     let (cw_l, ch_l) = (cw_px / s * f, ch_px / s * f);
-    let top = cfg.behavior.position.starts_with("top");
-    let left = cfg.behavior.position.ends_with("left");
+    let (col, row) = crate::config::pos_grid(&cfg.behavior.position);
     let m = (cfg.behavior.margin * f).min(20.0);
-    let px0 = if left { x + 8.0 + m * 0.5 } else { x + w - 8.0 - m * 0.5 - cw_l };
-    let py0 = if top { y + 34.0 + m * 0.5 } else { y + h - 40.0 - m * 0.5 - ch_l };
+    let px0 = match col {
+        0 => x + 8.0 + m * 0.5,
+        2 => x + w - 8.0 - m * 0.5 - cw_l,
+        _ => x + (w - cw_l) / 2.0,
+    };
+    let py0 = match row {
+        0 => y + 34.0 + m * 0.5,
+        2 => y + h - 40.0 - m * 0.5 - ch_l,
+        _ => y + (h - ch_l) / 2.0,
+    };
 
     // animation timeline: in, hold, out, pause, in again and stay
     let kind = cfg.effects.animation.as_str();
@@ -170,14 +177,14 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     if el < tin * 2.0 + 1.4 + tout + 0.35 {
         ui.animating = true;
     }
-    let dir = if left { -1.0 } else { 1.0 };
     let card_area = rect(px0, py0, px0 + cw_l, py0 + ch_l);
     let hover = ui.hot(&card_area);
     ui.g.push_clip(rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0));
     ui.g.fade.set(alpha);
     let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(px0, py0) * ui.base;
-    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom };
-    ui.g.draw_card(&ui.b, cfg, &ds, dx * s * dir, dy * s, &base);
+    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1 };
+    let (ax, ay) = crate::config::anim_offset(&cfg.behavior.position, dx, dy);
+    ui.g.draw_card(&ui.b, cfg, &ds, ax * s, ay * s, &base);
     ui.g.fade.set(1.0);
     ui.g.set_transform(&ui.base);
     ui.g.pop_clip();
@@ -219,7 +226,7 @@ fn tab_skins(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let cx0 = tx + (tw - cw_l) / 2.0;
         let cy0 = ty + 8.0 + (66.0 - ch_l).max(0.0) / 2.0;
         let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(cx0, cy0) * ui.base;
-        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k };
+        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k, button_hover: -1 };
         ui.g.draw_card(&ui.b, &cfg, &ds, 0.0, 0.0, &base);
         ui.g.set_transform(&ui.base);
         let ink = if dark { rgba(0.95, 0.93, 0.97, 1.0) } else { ui.t.ink };
@@ -392,7 +399,7 @@ fn tab_apps(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32, hover_app: &mut 
         ui.text("Apps show up here after they send a notification.", x, y + 58.0, w, 20.0, 11.5, 500, ui.t.muted, Align::Center);
         return y + 130.0;
     }
-    ui.wrap_text("Tap the colour dot to give an app its own colour, the chip to change how long its cards stay, and the switch to mute it.", x, y, w, 34.0, 10.5, ui.t.muted);
+    ui.wrap_text("Dot: the app's colour. Chip: how long its cards stay. Switch: show or mute. To reply, hover a card and press Reply.", x, y, w, 34.0, 10.5, ui.t.muted);
     y += 40.0;
     for name in apps {
         let rule = cfg.rule(&name);
@@ -446,11 +453,12 @@ fn tab_apps(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32, hover_app: &mut 
 fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.section("Where cards appear", x, y, w);
     ui.position_picker(&app.cfg.behavior.position, x, y + 22.0, 140.0, 92.0);
+    ui.text(&crate::config::pos_label(&app.cfg.behavior.position), x, y + 116.0, 140.0, 16.0, 11.0, 600, ui.t.muted, Align::Center);
     let sx = x + 156.0;
     let sw = w - 156.0;
     ui.slider(Num::Margin, "Edge gap", &num_label(&app.cfg, Num::Margin), num_frac(&app.cfg, Num::Margin), sx, y + 20.0, sw);
     ui.slider(Num::Gap, "Between cards", &num_label(&app.cfg, Num::Gap), num_frac(&app.cfg, Num::Gap), sx, y + 68.0, sw);
-    y += 128.0;
+    y += 146.0;
     ui.section("Clicking a card", x, y, w);
     y += 22.0;
     for (label, hint, f) in [
@@ -642,11 +650,32 @@ pub fn screenshots(app: &mut App, dir: &str) {
         let _ = sc;
         if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 };
+                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1 };
                 app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }
             write_bmp(&format!("{dir}/skin-{i}.bmp"), w, h, p.pixels());
+        }
+    }
+    // hovered (expanded) cards with Reply / Open buttons
+    let mut long = sample_notif(Some("WhatsApp"));
+    long.id = 1;
+    long.title = "Freddy".into();
+    long.body = "Hey, are you coming tomorrow? We're meeting at 6 near the main gate, then going for food after the session. Bring the charger too!".into();
+    for (i, idx) in [0usize, 2].iter().enumerate() {
+        if let Some(sk) = skins.get(*idx) {
+            app.cfg.appearance = sk.look.clone();
+        }
+        let cfg = crate::card_cfg(&app.cfg, true, true).into_owned();
+        let w = (app.gfx.card_width(&cfg) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        let h = (app.gfx.card_height(&cfg, &long) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
+            if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
+                let ds = DrawState { notif: &long, time: "12:41", hover: true, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: 0 };
+                app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
+                let _ = app.gfx.end();
+            }
+            write_bmp(&format!("{dir}/expanded-{i}.bmp"), w, h, p.pixels());
         }
     }
     let _ = parse_color;

@@ -25,6 +25,9 @@ pub struct Appearance {
     pub text: String,
     pub muted: String,
     pub accents: Vec<String>,
+    /// drawn with Reply / Open buttons (set while a card is hovered; not saved)
+    #[serde(skip)]
+    pub actions: bool,
 }
 
 impl Default for Appearance {
@@ -47,6 +50,7 @@ impl Default for Appearance {
             text: "#2a2233".into(),
             muted: "#6b5a74".into(),
             accents: strs(&["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df"]),
+            actions: false,
         }
     }
 }
@@ -132,6 +136,8 @@ pub struct Config {
     pub rules: Vec<Rule>,
     /// apps that have sent notifications, shown in Settings > Apps
     pub known_apps: Vec<String>,
+    /// the "Hush is running" welcome card has been shown
+    pub welcome_done: bool,
 }
 
 impl Default for Config {
@@ -143,6 +149,7 @@ impl Default for Config {
             behavior: Behavior::default(),
             rules: vec![],
             known_apps: vec![],
+            welcome_done: false,
         }
     }
 }
@@ -168,6 +175,50 @@ impl Config {
     pub fn is_muted(&self, app: &str) -> bool {
         self.behavior.ignore_apps.iter().any(|a| a.eq_ignore_ascii_case(app)) || self.rule(app).map(|r| r.mute).unwrap_or(false)
     }
+}
+
+/// Where cards can appear, in screen-grid order (row by row).
+pub const POSITIONS: [&str; 9] = [
+    "top-left", "top-center", "top-right",
+    "middle-left", "center", "middle-right",
+    "bottom-left", "bottom-center", "bottom-right",
+];
+
+/// (column, row) of a position, each 0 = left/top, 1 = middle, 2 = right/bottom.
+pub fn pos_grid(p: &str) -> (u8, u8) {
+    let col = if p.ends_with("left") { 0 } else if p.ends_with("right") { 2 } else { 1 };
+    let row = if p.starts_with("top") { 0 } else if p.starts_with("bottom") { 2 } else { 1 };
+    (col, row)
+}
+
+/// Turns an animation offset (`along` = toward the nearest edge, `y` = extra
+/// vertical) into an x/y offset for a position.
+pub fn anim_offset(p: &str, along: f32, y: f32) -> (f32, f32) {
+    match pos_grid(p) {
+        (0, _) => (-along, y),
+        (2, _) => (along, y),
+        (_, 0) => (0.0, y - along),
+        _ => (0.0, y + along),
+    }
+}
+
+pub fn pos_label(p: &str) -> String {
+    match p {
+        "center" => "Centre".into(),
+        _ => {
+            let s = p.replace("middle", "mid").replace("center", "centre").replace('-', " ");
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+/// Apps whose notifications usually have a Reply box.
+pub fn can_reply(app: &str) -> bool {
+    let a = app.to_lowercase();
+    ["whatsapp", "telegram", "discord", "phone link", "messages", "teams", "slack", "signal", "messenger", "instagram", "skype", "outlook", "mail"]
+        .iter()
+        .any(|k| a.contains(k))
 }
 
 pub fn strs(v: &[&str]) -> Vec<String> {
@@ -211,7 +262,10 @@ pub fn load() -> (Config, Option<String>) {
     }
     match std::fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(cfg) => (cfg, None),
+            Ok(mut cfg) => {
+                cfg.tidy_rules();
+                (cfg, None)
+            }
             Err(e) => (Config::default(), Some(format!("hush.toml: {e}"))),
         },
         Err(_) => (Config::default(), None),

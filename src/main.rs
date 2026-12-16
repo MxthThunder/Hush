@@ -47,7 +47,7 @@ use listener::{Notif, WM_NEW_NOTIFICATION};
 use render::{DrawState, Gfx, SHADOW};
 use ui::{hit_at, Act, Flag, Hit, Num, Panel};
 
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 pub const GITHUB: &str = "https://github.com/MxthThunder/Hush";
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -195,6 +195,10 @@ struct Card {
     hover: bool,
     close_hover: bool,
     tracking: bool,
+    /// hovered: grown to show the whole message
+    expanded: bool,
+    /// which action button is under the mouse (0 = Reply, 1 = Open), -1 none
+    button_hover: i8,
 }
 
 /// Shared state for the tray menu and the settings window.
@@ -457,26 +461,96 @@ pub fn flag_get(app: &App, f: Flag) -> bool {
 
 // ---------------------------------------------------------------- cards
 
+/// Settings used to draw a card. A hovered card is "expanded": it shows the
+/// whole message, and a pill becomes a full card so there's room.
+pub fn card_cfg(cfg: &Config, expanded: bool, actions: bool) -> std::borrow::Cow<'_, Config> {
+    if !expanded {
+        return std::borrow::Cow::Borrowed(cfg);
+    }
+    let mut c = cfg.clone();
+    c.appearance.body_lines = 14;
+    c.appearance.actions = actions;
+    if c.appearance.layout == "pill" {
+        c.appearance.layout = "card".into();
+        c.appearance.corner_radius = c.appearance.corner_radius.min(18.0);
+        c.appearance.show_avatar = true;
+    }
+    std::borrow::Cow::Owned(c)
+}
+
 impl App {
+    fn card_size(&self, notif: &Notif, expanded: bool) -> (i32, i32) {
+        let s = self.gfx.scale * SHADOW;
+        let cfg = card_cfg(&self.cfg, expanded, notif.id != 0);
+        let w = (self.gfx.card_width(&cfg) + s * 2.0).ceil() as i32;
+        let h = (self.gfx.card_height(&cfg, notif) + s * 2.0).ceil() as i32;
+        (w, h)
+    }
+
+    /// Re-sizes one card's bitmap to fit its content (after hover/leave).
+    fn resize_card(&mut self, i: usize) {
+        let (w, h) = self.card_size(&self.cards[i].notif, self.cards[i].expanded);
+        let c = &mut self.cards[i];
+        if w == c.w && h == c.h {
+            return;
+        }
+        unsafe {
+            SelectObject(c.mem_dc, c.old);
+            let _ = DeleteObject(c.bmp.into());
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            c.bmp = CreateDIBSection(Some(c.mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
+            c.old = SelectObject(c.mem_dc, c.bmp.into());
+            c.w = w;
+            c.h = h;
+        }
+        self.layout();
+        // keep the hovered card's edge steady; the others glide
+        let c = &mut self.cards[i];
+        c.y = c.target_y;
+        self.ensure_timer();
+    }
+
     fn layout(&mut self) {
         let s = self.gfx.scale * SHADOW;
         let b = &self.cfg.behavior;
         let margin = b.margin * self.gfx.scale;
         let gap = b.gap * self.gfx.scale;
-        let top = b.position.starts_with("top");
-        let left = b.position.ends_with("left");
+        let (col, row) = config::pos_grid(&b.position);
         let cw = self.gfx.card_width(&self.cfg);
-        let x = if left { self.work.left as f32 + margin - s } else { self.work.right as f32 - margin - cw - s };
-        let mut cursor = if top { self.work.top as f32 + margin } else { self.work.bottom as f32 - margin };
+        let w = &self.work;
+        let x = match col {
+            0 => w.left as f32 + margin - s,
+            2 => w.right as f32 - margin - cw - s,
+            _ => (w.left + w.right) as f32 / 2.0 - cw / 2.0 - s,
+        };
+        // middle row: the whole stack is centred vertically, newest on top
+        let total: f32 = self.cards.iter().map(|c| c.h as f32 - s * 2.0).sum::<f32>() + gap * self.cards.len().saturating_sub(1) as f32;
+        let mut cursor = match row {
+            0 => w.top as f32 + margin,
+            2 => w.bottom as f32 - margin,
+            _ => (w.top + w.bottom) as f32 / 2.0 - total / 2.0,
+        };
         for c in self.cards.iter_mut() {
             let ch = c.h as f32 - s * 2.0;
             c.x = x;
-            if top {
-                c.target_y = cursor - s;
-                cursor += ch + gap;
-            } else {
+            if row == 2 {
                 c.target_y = cursor - ch - s;
                 cursor -= ch + gap;
+            } else {
+                c.target_y = cursor - s;
+                cursor += ch + gap;
             }
         }
     }
@@ -490,9 +564,7 @@ impl App {
         if !rule.map(|r| r.silent).unwrap_or(false) {
             play_sound(&self.cfg);
         }
-        let s = self.gfx.scale * SHADOW;
-        let w = (self.gfx.card_width(&self.cfg) + s * 2.0).ceil() as i32;
-        let h = (self.gfx.card_height(&self.cfg, &notif) + s * 2.0).ceil() as i32;
+        let (w, h) = self.card_size(&notif, false);
         self.shown_today += 1;
 
         unsafe {
@@ -556,6 +628,8 @@ impl App {
                 hover: false,
                 close_hover: false,
                 tracking: false,
+                expanded: false,
+                button_hover: -1,
             };
             self.cards.insert(0, card);
 
@@ -597,7 +671,7 @@ impl App {
 
     fn render(&self, i: usize) {
         let c = &self.cards[i];
-        let dir = if self.cfg.behavior.position.ends_with("left") { -1.0 } else { 1.0 };
+        let (ox, oy) = config::anim_offset(&self.cfg.behavior.position, c.dx, c.dy);
         let st = DrawState {
             notif: &c.notif,
             time: &c.time,
@@ -605,16 +679,18 @@ impl App {
             close_hover: c.close_hover,
             progress: if c.duration > 0.0 { c.remaining / c.duration } else { 1.0 },
             zoom: c.zoom,
+            button_hover: c.button_hover,
         };
         if let Ok(b) = self.gfx.begin(c.mem_dc, c.w, c.h) {
-            self.gfx.draw_card(&b, &self.cfg, &st, 0.0, 0.0, &Matrix3x2::identity());
+            let cfg = card_cfg(&self.cfg, c.expanded, c.notif.id != 0);
+            self.gfx.draw_card(&b, &cfg, &st, 0.0, 0.0, &Matrix3x2::identity());
             if let Err(e) = self.gfx.end() {
                 log(&format!("draw failed: {e}"));
             }
         }
         unsafe {
             let sc = self.gfx.scale;
-            let dst = POINT { x: (c.x + c.dx * sc * dir).round() as i32, y: (c.y + c.dy * sc).round() as i32 };
+            let dst = POINT { x: (c.x + ox * sc).round() as i32, y: (c.y + oy * sc).round() as i32 };
             let size = SIZE { cx: c.w, cy: c.h };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
@@ -703,6 +779,16 @@ impl App {
         }
     }
 
+    /// Closes a card but leaves the notification in Notification Center.
+    fn dismiss_keep(&mut self, i: usize) {
+        let c = &mut self.cards[i];
+        if c.phase != Phase::Out && c.phase != Phase::Dead {
+            c.phase = Phase::Out;
+            c.t = 0.0;
+        }
+        self.ensure_timer();
+    }
+
     fn dismiss(&mut self, i: usize) {
         let c = &mut self.cards[i];
         if c.phase != Phase::Out && c.phase != Phase::Dead {
@@ -721,10 +807,8 @@ impl App {
 
     /// Re-measures cards after a look change so live cards update too.
     fn refresh_cards(&mut self) {
-        let s = self.gfx.scale * SHADOW;
         for i in 0..self.cards.len() {
-            let w = (self.gfx.card_width(&self.cfg) + s * 2.0).ceil() as i32;
-            let h = (self.gfx.card_height(&self.cfg, &self.cards[i].notif) + s * 2.0).ceil() as i32;
+            let (w, h) = self.card_size(&self.cards[i].notif, self.cards[i].expanded);
             let c = &mut self.cards[i];
             if w != c.w || h != c.h {
                 unsafe {
@@ -876,7 +960,7 @@ impl App {
                 }
             }
             Act::Position(i) => {
-                self.cfg.behavior.position = ["top-left", "top-right", "bottom-left", "bottom-right"][i as usize % 4].into();
+                self.cfg.behavior.position = config::POSITIONS[i as usize % 9].into();
                 self.work = work_area();
                 replay = true;
             }
@@ -1121,12 +1205,19 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
             with_app(|app| {
                 if let Some(i) = app.index_of(hwnd) {
+                    if !app.cards[i].expanded {
+                        app.cards[i].expanded = true;
+                        app.resize_card(i);
+                    }
                     let s = app.gfx.scale * SHADOW;
                     let ch = app.cards[i].h as f32 - s * 2.0;
-                    let (l, t, r, b) = app.gfx.close_rect(&app.cfg, ch);
+                    let ccfg = card_cfg(&app.cfg, true, app.cards[i].notif.id != 0).into_owned();
+                    let (l, t, r, b) = app.gfx.close_rect(&ccfg, ch);
+                    let btns = app.gfx.action_rects(&ccfg, ch);
                     let c = &mut app.cards[i];
                     c.hover = true;
                     c.close_hover = x >= l && x <= r && y >= t && y <= b;
+                    c.button_hover = btns.iter().position(|b| x >= b.0 && x <= b.2 && y >= b.1 && y <= b.3).map(|p| p as i8).unwrap_or(-1);
                     if !c.tracking {
                         let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                         let _ = TrackMouseEvent(&mut tme);
@@ -1143,31 +1234,50 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let c = &mut app.cards[i];
                     c.hover = false;
                     c.close_hover = false;
+                    c.button_hover = -1;
                     c.tracking = false;
+                    if c.expanded {
+                        c.expanded = false;
+                        app.resize_card(i);
+                    }
                     app.render(i);
                 }
             });
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            // what to open: (target, args); only Hush's own info cards may open links
             let target = with_app(|app| {
                 let i = app.index_of(hwnd)?;
-                let open = !app.cards[i].close_hover && app.cfg.behavior.open_app_on_click;
-                let aumid = app.cards[i].notif.aumid.clone();
-                app.dismiss(i);
-                if open && !aumid.is_empty() {
-                    Some(aumid)
-                } else {
-                    None
+                let c = &app.cards[i];
+                let button = c.button_hover;
+                let internal = c.notif.id == 0;
+                let aumid = c.notif.aumid.clone();
+                let open = !c.close_hover && app.cfg.behavior.open_app_on_click;
+                if button == 0 {
+                    // Reply: Notification Center keeps the notification with its Reply box
+                    app.dismiss_keep(i);
+                    return Some(("ms-actioncenter:".to_string(), None));
                 }
+                app.dismiss(i);
+                if aumid.is_empty() || !(open || button == 1) {
+                    return None;
+                }
+                if internal {
+                    if aumid.starts_with("ms-settings:") || aumid.starts_with("https://") {
+                        return Some((aumid, None));
+                    }
+                    return None;
+                }
+                // a real app: launch it by its app id through the shell's apps folder
+                if aumid.chars().any(|ch| ch == '"' || ch.is_control()) {
+                    return None;
+                }
+                Some(("explorer.exe".to_string(), Some(format!("shell:AppsFolder\\{aumid}"))))
             })
             .flatten();
-            if let Some(a) = target {
-                if a.starts_with("ms-settings:") || a.starts_with("http") {
-                    shell_open(&a, None);
-                } else {
-                    shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{a}")));
-                }
+            if let Some((t, args)) = target {
+                shell_open(&t, args.as_deref());
             }
             return LRESULT(0);
         }
@@ -1467,6 +1577,21 @@ fn taskbar_created() -> u32 {
 
 // ---------------------------------------------------------------- main
 
+/// Hush's own icon (embedded in the exe), small or large, at the right DPI.
+pub fn app_icon(large: bool) -> HICON {
+    unsafe {
+        // user32 only (LoadIconMetric would need the comctl32 v6 manifest)
+        let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let dpi = GetDpiForSystem() as i32;
+        let base = if large { 32 } else { 16 };
+        let size = base * dpi / 96;
+        LoadImageW(Some(inst), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default()
+    }
+}
+
 fn add_tray(hwnd: HWND) {
     unsafe {
         let mut nid = NOTIFYICONDATAW {
@@ -1475,7 +1600,7 @@ fn add_tray(hwnd: HWND) {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: app_icon(false),
             ..Default::default()
         };
         for (i, ch) in "Hush".encode_utf16().enumerate() {
@@ -1522,6 +1647,8 @@ fn main() {
     let shots = args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1).cloned());
 
     unsafe {
+        // only load system DLLs from System32 (blocks DLL planting next to the exe)
+        let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32);
         let _mutex = if shots.is_none() {
             let m = CreateMutexW(None, true, w!("Local\\hush.single"));
             if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -1558,7 +1685,8 @@ fn main() {
             lpfnWndProc: Some(panel_proc),
             hInstance: inst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: app_icon(true),
+            hIconSm: app_icon(false),
             lpszClassName: w!("hush.panel"),
             ..Default::default()
         };
@@ -1617,6 +1745,13 @@ fn main() {
         add_tray(main);
         with_app(|a| banner::set(a.cfg.behavior.hide_windows_banners, &a.cfg.behavior.windows_banner_titles));
         request_access(main);
+        with_app(|a| {
+            if !a.cfg.welcome_done {
+                a.cfg.welcome_done = true;
+                config::save(&a.cfg);
+                a.info("Hush is running", "Click the Hush icon in the tray (next to the clock) to change the look, or double-click it for Customise.", None);
+            }
+        });
         if let Some(e) = cfg_err {
             with_app(|a| a.info("Settings file has an error", &e, None));
         }

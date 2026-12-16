@@ -445,31 +445,33 @@ impl<'a> Ui<'a> {
         self.hit(r, act);
     }
 
-    /// 2x2 "screen" with a dot in each corner to pick where cards appear.
+    /// A little "screen" with 9 spots to pick where cards appear.
     pub fn position_picker(&mut self, pos: &str, x: f32, y: f32, w: f32, h: f32) {
         let scr = rect(x, y, x + w, y + h);
         self.g.gradient_round(scr, 10.0, &[self.t.lav, self.t.sky]);
         self.g.stroke_round(&self.b, scr, 10.0, self.t.mauve, 1.0);
         // taskbar
-        self.boxr(rect(x + 6.0, y + h - 9.0, x + w - 6.0, y + h - 4.0), 2.5, with_alpha(self.t.surface, 0.9), None);
-        let names = ["top-left", "top-right", "bottom-left", "bottom-right"];
-        for (i, n) in names.iter().enumerate() {
-            let left = i % 2 == 0;
-            let top = i < 2;
-            let cw = w * 0.36;
-            let chh = h * 0.22;
-            let cx = if left { x + 8.0 } else { x + w - 8.0 - cw };
-            let cy = if top { y + 8.0 } else { y + h - 14.0 - chh };
+        self.boxr(rect(x + 6.0, y + h - 8.0, x + w - 6.0, y + h - 4.0), 2.0, with_alpha(self.t.surface, 0.9), None);
+        let inner_t = y + 6.0;
+        let inner_b = y + h - 11.0;
+        let cw = (w * 0.27).max(14.0);
+        let chh = ((inner_b - inner_t) * 0.24).max(6.0);
+        for (i, n) in crate::config::POSITIONS.iter().enumerate() {
+            let col = (i % 3) as f32;
+            let row = (i / 3) as f32;
+            let cx = x + 6.0 + col * ((w - 12.0 - cw) / 2.0);
+            let cy = inner_t + row * ((inner_b - inner_t - chh) / 2.0);
             let r = rect(cx, cy, cx + cw, cy + chh);
             let sel = *n == pos;
-            let hot = self.hot(&r);
-            let fill = if sel { self.t.surface } else if hot { with_alpha(self.t.surface, 0.7) } else { with_alpha(self.t.surface, 0.35) };
-            self.boxr(r, 4.0, fill, if sel { Some(self.t.ink) } else { None });
-            if sel {
-                self.g.circle(&self.b, cx + 6.0, cy + chh / 2.0, 2.8, self.t.pink);
-                self.boxr(rect(cx + 11.0, cy + chh / 2.0 - 1.5, cx + cw - 5.0, cy + chh / 2.0 + 1.5), 1.5, self.t.peri, None);
+            let hr = rect(x + col * w / 3.0, y + row * h / 3.0, x + (col + 1.0) * w / 3.0, y + (row + 1.0) * h / 3.0);
+            let hot = self.hot(&hr);
+            let fill = if sel { self.t.surface } else if hot { with_alpha(self.t.surface, 0.75) } else { with_alpha(self.t.surface, 0.3) };
+            self.boxr(r, (chh / 2.0).min(4.0), fill, if sel { Some(self.t.ink) } else if hot { Some(self.t.mauve) } else { None });
+            if sel && cw > 20.0 {
+                let d = (chh * 0.22).min(2.8);
+                self.g.circle(&self.b, cx + 4.0 + d, cy + chh / 2.0, d, self.t.pink);
+                self.boxr(rect(cx + 6.0 + d * 2.0, cy + chh / 2.0 - 1.2, cx + cw - 4.0, cy + chh / 2.0 + 1.2), 1.2, self.t.peri, None);
             }
-            let hr = rect(if left { x } else { x + w / 2.0 }, if top { y } else { y + h / 2.0 }, if left { x + w / 2.0 } else { x + w }, if top { y + h / 2.0 } else { y + h });
             self.hit(hr, Act::Position(i as u8));
         }
     }
