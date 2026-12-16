@@ -1,0 +1,35 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build hush.exe
+        run: cargo build --release
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: hush
+          path: |
+            target/release/hush.exe
+            hush.toml
+            README.md
+      - name: Attach to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/hush.exe
+            hush.toml
