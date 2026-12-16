@@ -1,0 +1,114 @@
+//! Hides Windows' own notification banner by moving it off-screen the moment
+//! it appears, so only hush's card is visible. Notification Center is not
+//! touched, so the history stays as normal.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const OFF: i32 = -32000;
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+#[derive(Default)]
+struct State {
+    titles: Vec<String>,
+    hooks: Vec<HWINEVENTHOOK>,
+    logged: HashSet<String>,
+}
+
+fn text(hwnd: HWND, class: bool) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { if class { GetClassNameW(hwnd, &mut buf) } else { GetWindowTextW(hwnd, &mut buf) } };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn process_name(hwnd: HWND) -> String {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().unwrap_or("").to_ascii_lowercase()
+    }
+}
+
+/// Is this the toast banner window (and not Notification Center or Start)?
+fn is_banner(hwnd: HWND, titles: &[String], logged: &mut HashSet<String>) -> bool {
+    if text(hwnd, true) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let proc = process_name(hwnd);
+    if proc != "shellexperiencehost.exe" {
+        return false;
+    }
+    let title = text(hwnd, false);
+    if logged.insert(title.clone()) {
+        crate::log(&format!("ShellExperienceHost window seen: \"{title}\""));
+    }
+    titles.iter().any(|t| t.eq_ignore_ascii_case(&title))
+}
+
+unsafe extern "system" fn on_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() {
+        return;
+    }
+    let hide = STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return false };
+        let s = &mut *s;
+        is_banner(hwnd, &s.titles, &mut s.logged)
+    });
+    if !hide {
+        return;
+    }
+    let mut r = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut r);
+    if r.left > OFF / 2 {
+        let _ = SetWindowPos(hwnd, None, OFF, OFF, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+/// Starts (or stops, with `on = false`) hiding Windows' banners.
+pub fn set(on: bool, titles: &[String]) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        for h in s.hooks.drain(..) {
+            unsafe {
+                let _ = UnhookWinEvent(h);
+            }
+        }
+        s.titles = titles.to_vec();
+        if !on {
+            return;
+        }
+        let events = [EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE];
+        for e in events {
+            let h = unsafe { SetWinEventHook(e, e, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+            if !h.is_invalid() {
+                s.hooks.push(h);
+            }
+        }
+    });
+}
