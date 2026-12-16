@@ -253,12 +253,24 @@ pub fn save(cfg: &Config) {
     }
 }
 
+/// First run: drop the example skin next to the exe so a lone hush.exe is
+/// all anyone needs to download.
+fn write_example_skin() {
+    let dir = skins_dir();
+    let file = dir.join("Lavender pill.toml");
+    if !file.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(file, include_str!("../skins/Lavender pill.toml"));
+    }
+}
+
 /// Loads the config, writing the default file first if it doesn't exist.
 /// Returns the config plus an error message if the file couldn't be parsed.
 pub fn load() -> (Config, Option<String>) {
     let path = config_path();
     if !path.exists() {
         save(&Config::default());
+        write_example_skin();
     }
     match std::fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<Config>(&text) {

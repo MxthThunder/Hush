@@ -47,7 +47,7 @@ use listener::{Notif, WM_NEW_NOTIFICATION};
 use render::{DrawState, Gfx, SHADOW};
 use ui::{hit_at, Act, Flag, Hit, Num, Panel};
 
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB: &str = "https://github.com/MxthThunder/Hush";
 
 const WM_TRAY: u32 = WM_APP + 1;
