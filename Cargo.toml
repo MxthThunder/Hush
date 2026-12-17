@@ -1,6 +1,6 @@
 [package]
 name = "hush"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "Compact, rounded, customisable popups for Windows notifications"
 
@@ -24,6 +24,7 @@ features = [
     "Foundation_Collections",
     "Graphics_Imaging",
     "Storage",
+    "Storage_Search",
     "Storage_Streams",
     "Win32_Media",
     "Win32_Media_Audio",

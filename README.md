@@ -66,17 +66,26 @@ Click **More info > Run anyway**.
 | Action | What happens |
 |---|---|
 | Hover | Pauses the timer, **grows the card to show the whole message**, and shows **Reply** and **Open app** buttons |
-| Reply | Opens Notification Center, where the same notification has its Reply box and buttons |
+| Reply | Opens that notification's Reply box in Notification Center, cursor ready, so you just type and press Enter |
 | Open app / left-click | Opens the app that sent the notification |
 | x / right-click / middle-click | Closes the card |
 | Thin bar | Shows how much time the card has left |
 
 ### Replying
 
-Windows only lets its own notification panels use an app's Reply box. Hush
-can't draw a working reply box itself, so **Reply** jumps you straight to the
-notification in Notification Center (the same as clicking the clock), where
-you can type your reply. Windows' own pop-up banner stays hidden.
+Windows only lets its own notification panels use an app's Reply box, so
+**Reply** opens Notification Center, finds that exact notification (opening
+its group if it's collapsed), expands it and puts your cursor in its Reply box.
+Type and press Enter. It uses Windows' accessibility interface (the one screen
+readers use) and only ever presses "+N notifications" and "Expand" buttons.
+
+## Do not disturb
+
+When Windows' **Do not disturb** or a **Focus** session is on (or you're
+presenting or in a full-screen game), Hush stays quiet too. Notifications still
+go to Notification Center. The tray menu shows "Do not disturb is on" while
+that's the case. Turn off **Customise > Behaviour > Follow Do not disturb** if
+you want Hush cards anyway.
 
 ---
 
@@ -126,8 +135,8 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 
 ## Limits
 
-- Buttons inside other apps' notifications (Reply, Mark as read) can't be used from
-  Hush. Windows doesn't allow that. Clicking a card opens the app instead.
+- Other buttons inside apps' notifications (Mark as read, Like) can't be pressed
+  from a Hush card. Use Reply or Open app instead.
 - Images inside notifications aren't shown, only the app name, title and text.
 - Emojis show in black and white.
 - The Glass skin is see-through but can't blur what's behind it.
@@ -139,6 +148,7 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 - It reads notifications only through Windows' official notification access,
   which you switch on and can switch off at any time in Settings.
 - Notification text is never written to disk. `hush.log` only records errors.
+- Full privacy policy: [PRIVACY.md](PRIVACY.md).
 - It needs no admin rights. The only system change is the optional
   **Start with Windows** entry in your own (current user) startup list.
 - While the tray menu is open, Hush watches mouse clicks (not keys) so it can
