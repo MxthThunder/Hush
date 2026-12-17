@@ -90,8 +90,34 @@ Click **More info > Run anyway**.
 | Hover | Pauses the timer, **grows the card to show the whole message**, and shows **Reply** and **Open app** buttons |
 | Reply | Opens a reply box right in the card: type, press **Enter** (or Send) and it's sent. Esc cancels, Ctrl+V pastes |
 | Open app / left-click | Opens the app that sent the notification |
+| Copy 482913 | On cards with a one-time code (OTP), copies the code in one click |
 | x / right-click / middle-click | Closes the card |
 | Thin bar | Shows how much time the card has left |
+
+### Keyboard shortcuts
+
+| Keys | What happens |
+|---|---|
+| **Ctrl+Alt+X** | Close every card (they stay in Notification Center) |
+| **Ctrl+Alt+R** | Start typing a reply to the newest chat card |
+| **Ctrl+Alt+Q** | Pause or resume popups |
+
+Change them under `[shortcuts]` in `hush.toml` (for example
+`quiet = "Win+Shift+H"`), leave one empty to turn it off, or switch them all off
+in Customise > Behaviour. If another app already uses a combination, Hush tells
+you once.
+
+### One-time codes
+
+When a message has a verification code ("704215 is your OTP"), the card's first
+button becomes **Copy 704215**. Click it and the code is on your clipboard,
+ready to paste, and the card closes. The code is kept out of Windows'
+clipboard history (Win+V) and cloud clipboard. Amounts, phone numbers, dates
+and years are ignored. Turn it off in Customise > Behaviour.
+
+<p align="center">
+  <img src="docs/otp.png" width="620" alt="A bank OTP card with a Copy 704215 button, and the same card showing Copied">
+</p>
 
 ### Replying
 
@@ -116,6 +142,16 @@ many chat apps do), the card shows it as a round photo with the app's logo as a
 small badge. WhatsApp only gives a web link to the photo, so those show up only
 if you turn on **Download sender photos** in Customise > Look (off by default).
 
+## Auto skin
+
+Pick the **Auto** skin and Hush follows Windows: light cards in light mode, dark
+cards in dark mode, tinted with your Windows accent colour. Change the theme or
+accent in Windows Settings and the cards change with it, straight away.
+
+<p align="center">
+  <img src="docs/auto-skin.png" width="620" alt="The Auto skin in light and dark mode, with a blue and a rose accent">
+</p>
+
 ## Do not disturb
 
 When Windows' **Do not disturb** or a **Focus** session is on (or you're
@@ -136,6 +172,7 @@ Click the tray icon for a compact pastel menu:
 - Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
 - **Sound**: click to cycle Off / Soft / Chime / Mail / Pop / your own file (WAV, MP3, WMA or M4A)
 - **Test**, **Customise** and **Quit**
+- When a newer Hush is out, a strip at the bottom says so; click it to get it
 
 It closes when you click outside it or press Esc. Drag its header to move it;
 that pins it as a little floating panel (or use the pin button next to the switch).
@@ -148,12 +185,12 @@ saved as you go. Click the preview to replay the animation.
 
 | Tab | What you can change |
 |---|---|
-| **Skins** | 9 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono). **Save current look** makes your own skin |
+| **Skins** | 10 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono, Auto). **Save current look** makes your own skin |
 | **Look** | Layout (Card, Pill, Minimal, Bubble), font, width, corners, text sizes, message lines, app badge, real app icons, sender photos, time bar, clock, shadow |
 | **Colours** | Background (with opacity), border, text, secondary text, accent palette |
 | **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), speed, how long cards stay (or until closed), cards at once, sound |
 | **Apps** | Per app: its own colour, how long its cards stay, mute it |
-| **Behaviour** | Position (any of 9 spots), edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows |
+| **Behaviour** | Position (any of 9 spots), edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows, Copy button for codes, keyboard shortcuts, update check |
 | **About** | Edit `hush.toml`, reload, GitHub page, reset to defaults |
 
 ## Skins
@@ -181,10 +218,13 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 
 ## Privacy & safety
 
-- Hush runs entirely on your PC and sends nothing anywhere. The one thing that
-  can use the internet is **Download sender photos** (off unless you turn it
-  on): it downloads a sender's picture from the web link the app put in its own
-  notification, and nothing else.
+- Hush runs entirely on your PC and sends none of your data anywhere. It uses
+  the internet for just two things:
+  - **Check for updates** (on in `hush.exe`, not in the Store version): once a
+    day it asks GitHub which Hush release is the latest. Nothing is downloaded
+    or installed; you just get a note. Turn it off in Customise > Behaviour.
+  - **Download sender photos** (off unless you turn it on): it downloads a
+    sender's picture from the web link the app put in its own notification.
 - It reads notifications only through Windows' official notification access,
   which you switch on and can switch off at any time in Settings.
 - Notification text is never written to disk. `hush.log` only records errors.

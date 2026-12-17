@@ -1,6 +1,6 @@
 # Hush privacy policy
 
-_Last updated: 17 December 2026 (version 0.3.5)_
+_Last updated: 17 December 2026 (version 0.3.6)_
 
 Hush is a small Windows app that shows your notifications as custom popups.
 
@@ -24,6 +24,12 @@ those only if you turn on **Download sender photos** in Customise > Look. It's
 (https) connection, from the address the app itself put in the notification,
 and keeps it in memory only. It sends no data of its own with the request.
 
+### One-time codes
+
+If a notification contains a one-time code, the card offers a Copy button. The
+code is only put on your clipboard when you click it, and Hush marks it so
+Windows keeps it out of clipboard history and the cloud clipboard.
+
 ## What Hush stores
 
 - Notification text is **only shown on screen**. It is never saved to disk
@@ -35,9 +41,16 @@ and keeps it in memory only. It sends no data of its own with the request.
 
 ## What Hush sends
 
-Nothing. Hush does not send your data anywhere, has no analytics or tracking,
-and shows no ads. Its only internet use is the optional sender-photo download
-described above, which is off unless you turn it on.
+None of your data. Hush has no analytics or tracking, and shows no ads. It
+uses the internet for only two things:
+
+- **Update check** (standalone `hush.exe` only; the Store version is updated by
+  the Store and never does this). Once a day Hush opens GitHub's "latest
+  release" page for Hush to read the newest version number. The request carries
+  only Hush's version number (as its user agent); nothing is downloaded or
+  installed. Turn it off with **Check for updates** in Customise > Behaviour.
+- The optional sender-photo download described above, which is off unless you
+  turn it on.
 
 ## Removing your data
 

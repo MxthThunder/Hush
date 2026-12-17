@@ -49,3 +49,15 @@ poll_ms = 400
 ignore_apps = []
 hide_windows_banners = true
 windows_banner_titles = ["New notification"]
+follow_do_not_disturb = true
+sender_photos = true
+sender_photos_online = false
+otp_copy = true
+check_updates = true
+
+# Global keyboard shortcuts. Leave one empty ("") to turn just that one off.
+[shortcuts]
+enabled = true
+dismiss_all = "Ctrl+Alt+X"
+reply_latest = "Ctrl+Alt+R"
+quiet = "Ctrl+Alt+Q"
