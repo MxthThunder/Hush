@@ -8,12 +8,34 @@ corner of your screen, with a custom tray menu and a settings window with live
 preview. It's a single ~700 KB app written in Rust, and it uses very
 little memory. Notification Center still keeps your full notification history.
 
+<p align="center">
+  <img src="docs/hush-demo.gif" width="680" alt="A Hush card slides in at the corner of the screen, opens when the mouse hovers over it, and a reply is typed and sent right from the card">
+</p>
+
+<p align="center">
+  <img src="docs/skins.png" width="820" alt="Nine built-in skins: Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint and Mono">
+</p>
+
+<table align="center">
+  <tr>
+    <td><img src="docs/customise.png" width="520" alt="The Customise window, with skins on the left and a live preview on the right"></td>
+    <td><img src="docs/menu.png" width="250" alt="The pastel tray menu with skin tiles, position picker and switches"></td>
+  </tr>
+</table>
+
 ---
 
 ## Download
 
 **Just one file:** download **[`hush.exe`](../../releases/latest/download/hush.exe)**
 from the [latest release](../../releases/latest). That's it — no installer, nothing else to grab.
+
+Or install it with a command:
+
+| | |
+|---|---|
+| **Scoop** | `scoop bucket add hush https://github.com/MxthThunder/scoop-hush` then `scoop install hush` |
+| **winget** | `winget install MxthThunder.Hush` (once [the submission](https://github.com/microsoft/winget-pkgs/pull/509496) is approved) |
 
 On first run Hush creates its data folder at **`%APPDATA%\Hush`**
 (paste that into File Explorer's address bar to open it):
