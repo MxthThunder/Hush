@@ -66,18 +66,23 @@ Click **More info > Run anyway**.
 | Action | What happens |
 |---|---|
 | Hover | Pauses the timer, **grows the card to show the whole message**, and shows **Reply** and **Open app** buttons |
-| Reply | Opens that notification's Reply box in Notification Center, cursor ready, so you just type and press Enter |
+| Reply | Opens a reply box right in the card: type, press **Enter** (or Send) and it's sent. Esc cancels, Ctrl+V pastes |
 | Open app / left-click | Opens the app that sent the notification |
 | x / right-click / middle-click | Closes the card |
 | Thin bar | Shows how much time the card has left |
 
 ### Replying
 
-Windows only lets its own notification panels use an app's Reply box, so
-**Reply** opens Notification Center, finds that exact notification (opening
-its group if it's collapsed), expands it and puts your cursor in its Reply box.
-Type and press Enter. It uses Windows' accessibility interface (the one screen
-readers use) and only ever presses "+N notifications" and "Expand" buttons.
+Press **Reply** on a chat app's card (WhatsApp, Telegram, Teams, Phone Link…)
+and a reply box opens inside the card. Type, press **Enter**, and it shows
+"Sent ✓". It usually takes about half a second.
+
+Windows only lets its own panels use an app's Reply box, so Hush sends through
+it behind the scenes: it opens Notification Center off-screen, puts your text
+in that notification's Reply box and presses its Send button, using Windows'
+accessibility interface (the one screen readers use). Then your previous window
+gets focus back. If anything goes wrong, Notification Center appears with your
+text already typed in, so nothing is lost.
 
 ## Do not disturb
 
@@ -97,7 +102,7 @@ Click the tray icon for a compact pastel menu:
 - **Skin dots**: one click to switch look
 - **Position picker** (9 spots: top, middle or bottom × left, centre or right) and a **Stay** slider
 - Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
-- **Sound**: click to cycle Off / Soft / Chime / Mail / your own file
+- **Sound**: click to cycle Off / Soft / Chime / Mail / Pop / your own file (WAV, MP3, WMA or M4A)
 - **Test**, **Customise** and **Quit**
 
 It closes when you click outside it or press Esc. Drag its header to move it;
