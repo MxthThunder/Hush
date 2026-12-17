@@ -710,6 +710,42 @@ pub fn screenshots(app: &mut App, dir: &str) {
             }
         }
     }
+    // frames for the README animation: arrive, hover, type a reply, sent
+    if let Some(sk) = skins.first() {
+        app.cfg.appearance = sk.look.clone();
+    }
+    let chat = load("gif-logo.png", true);
+    let friend = load("gif-photo.jpg", false);
+    let mut gn = sample_notif(Some("Messages"));
+    gn.id = 7;
+    gn.title = "Priya".into();
+    gn.body = "Are you coming tonight? 🎉 We're meeting at 7 near the main gate, then food after!".into();
+    gn.icon = chat;
+    gn.photo = friend;
+    let reply = "On my way, 10 mins! 🏃";
+    let typed: Vec<String> = {
+        let cs: Vec<char> = reply.chars().collect();
+        (0..=cs.len()).step_by(2).map(|k| cs[..k].iter().collect()).chain(std::iter::once(reply.to_string())).collect()
+    };
+    let mut frames: Vec<(String, bool, Option<String>, Option<&'static str>, i8)> = vec![("gif-card".into(), false, None, None, -1), ("gif-hover".into(), true, None, None, -1), ("gif-hover-reply".into(), true, None, None, 0)];
+    for (k, s) in typed.iter().enumerate() {
+        frames.push((format!("gif-type-{k:02}"), true, Some(s.clone()), None, -1));
+    }
+    frames.push(("gif-sending".into(), true, None, Some("Sending…"), -1));
+    frames.push(("gif-sent".into(), true, None, Some("Sent ✓"), -1));
+    for (name, hover, draft, status, bh) in frames {
+        let cfg = if hover { crate::card_cfg(&app.cfg, true, true).into_owned() } else { app.cfg.clone() };
+        let w = (app.gfx.card_width(&cfg) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        let h = (app.gfx.card_height(&cfg, &gn) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
+            if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
+                let ds = DrawState { notif: &gn, time: "now", hover, close_hover: false, progress: 0.7, zoom: 1.0, button_hover: bh, draft: draft.as_deref(), caret: true, status };
+                app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
+                let _ = app.gfx.end();
+            }
+            write_bmp(&format!("{dir}/{name}.bmp"), w, h, p.pixels());
+        }
+    }
     // hovered (expanded) cards with Reply / Open buttons
     let mut long = sample_notif(Some("WhatsApp"));
     long.id = 1;

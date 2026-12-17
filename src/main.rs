@@ -2022,7 +2022,13 @@ fn main() {
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
         let (cfg, cfg_err) = config::load();
-        let scale = GetDpiForSystem() as f32 / 96.0;
+        let mut scale = GetDpiForSystem() as f32 / 96.0;
+        // screenshots for docs can be rendered at any size: HUSH_SHOT_SCALE=2
+        if shots.is_some() {
+            if let Some(s) = std::env::var("HUSH_SHOT_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
+                scale = s.clamp(0.5, 4.0);
+            }
+        }
         let gfx = match Gfx::new(scale) {
             Ok(g) => g,
             Err(e) => {
