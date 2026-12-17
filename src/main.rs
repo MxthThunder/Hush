@@ -205,6 +205,13 @@ struct Card {
     expanded: bool,
     /// which action button is under the mouse (0 = Reply, 1 = Open), -1 none
     button_hover: i8,
+    /// Some while typing a reply right in the card
+    draft: Option<String>,
+    /// the window that had focus before typing started (gets it back after)
+    back_to: isize,
+    draft_since: Instant,
+    /// "Sending…" / "Sent" shown in place of the buttons
+    status: Option<&'static str>,
 }
 
 /// Shared state for the tray menu and the settings window.
@@ -327,6 +334,33 @@ fn set_startup(on: bool) {
     }
 }
 
+/// Text on the clipboard, for Ctrl+V in the reply box.
+fn clipboard_text() -> String {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return String::new();
+        }
+        let mut out = String::new();
+        if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
+            let g = windows::Win32::Foundation::HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 4000 {
+                    n += 1;
+                }
+                out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                let _ = GlobalUnlock(g);
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
 /// Hush used to be called notipop. If an old notipop is still running (for
 /// example from its own "start with Windows" entry), it would show every
 /// notification a second time, so close it and move its startup entry over.
@@ -355,7 +389,7 @@ fn close_old_versions() {
 fn pick_wav(owner: HWND) -> Option<String> {
     unsafe {
         let mut buf = [0u16; 520];
-        let filter: Vec<u16> = "Sound files (*.wav)\0*.wav\0All files\0*.*\0\0".encode_utf16().collect();
+        let filter: Vec<u16> = "Sounds (*.wav, *.mp3, *.wma, *.m4a)\0*.wav;*.mp3;*.wma;*.m4a\0All files\0*.*\0\0".encode_utf16().collect();
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: owner,
@@ -374,25 +408,49 @@ fn pick_wav(owner: HWND) -> Option<String> {
     }
 }
 
-pub const SOUNDS: [&str; 5] = ["off", "soft", "chime", "mail", "custom"];
+pub const SOUNDS: [&str; 6] = ["off", "soft", "chime", "mail", "pop", "custom"];
 
 fn play_sound(cfg: &Config) {
-    let alias = match cfg.effects.sound.as_str() {
-        "soft" => "Notification.IM",
-        "chime" => "Notification.Reminder",
-        "mail" => "Notification.Mail",
+    // Windows' own notification sounds, from C:\Windows\Media. (The old
+    // "Notification.IM"-style names have no sound set on most Windows 11 PCs,
+    // which is why they played nothing.)
+    let files: &[&str] = match cfg.effects.sound.as_str() {
+        "soft" => &["Windows Notify Messaging.wav", "Windows Notify.wav"],
+        "chime" => &["Windows Notify Calendar.wav", "chimes.wav"],
+        "mail" => &["Windows Notify Email.wav", "notify.wav"],
+        "pop" => &["Windows Notify System Generic.wav", "Windows Notify.wav"],
         "custom" => {
-            if !cfg.effects.sound_file.is_empty() {
-                unsafe {
-                    let _ = PlaySoundW(&HSTRING::from(cfg.effects.sound_file.as_str()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
-                }
-            }
+            play_file(&cfg.effects.sound_file);
             return;
         }
         _ => return,
     };
+    let media = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Media")).unwrap_or_default();
+    match files.iter().map(|f| media.join(f)).find(|p| p.exists()) {
+        Some(p) => play_file(&p.to_string_lossy()),
+        None => unsafe {
+            let _ = PlaySoundW(w!("SystemNotification"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        },
+    }
+}
+
+/// Plays a sound file without waiting. WAV goes through PlaySound; MP3, WMA
+/// and M4A through Windows' media player (MCI).
+fn play_file(path: &str) {
+    use windows::Win32::Media::Multimedia::mciSendStringW;
+    if path.is_empty() || !std::path::Path::new(path).exists() || path.contains('"') {
+        return;
+    }
     unsafe {
-        let _ = PlaySoundW(&HSTRING::from(alias), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        let _ = mciSendStringW(w!("close hushsnd"), None, None);
+        if path.to_ascii_lowercase().ends_with(".wav") {
+            let _ = PlaySoundW(&HSTRING::from(path), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+        } else {
+            let open = HSTRING::from(format!("open \"{path}\" type mpegvideo alias hushsnd"));
+            if mciSendStringW(&open, None, None) == 0 {
+                let _ = mciSendStringW(w!("play hushsnd from 0"), None, None);
+            }
+        }
     }
 }
 
@@ -675,6 +733,10 @@ impl App {
                 tracking: false,
                 expanded: false,
                 button_hover: -1,
+                draft: None,
+                back_to: 0,
+                draft_since: Instant::now(),
+                status: None,
             };
             self.cards.insert(0, card);
 
@@ -702,6 +764,56 @@ impl App {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             self.ensure_timer();
         }
+    }
+
+    /// Typing in a card's reply box. `ch` is a WM_CHAR code (0x1b = Escape).
+    fn reply_key(&mut self, hwnd: HWND, ch: u32) {
+        let Some(i) = self.index_of(hwnd) else { return };
+        if self.cards[i].status.is_some() {
+            return;
+        }
+        let Some(draft) = self.cards[i].draft.as_mut() else { return };
+        match ch {
+            0x1b => self.cards[i].draft = None,
+            0x0d => {
+                self.send_reply(i);
+                return;
+            }
+            0x08 => {
+                draft.pop();
+            }
+            0x7f => {
+                // Ctrl+Backspace: delete the last word
+                let t = draft.trim_end().len();
+                draft.truncate(t);
+                let cut = draft.rfind(' ').map(|p| p + 1).unwrap_or(0);
+                draft.truncate(cut);
+            }
+            0x16 => draft.push_str(&clipboard_text().replace(['\r', '\n'], " ")),
+            0x01 => {} // Ctrl+A
+            c if c >= 0x20 => {
+                if let Some(c) = char::from_u32(c) {
+                    if draft.chars().count() < 2000 {
+                        draft.push(c);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.cards[i].draft_since = Instant::now();
+        self.render(i);
+    }
+
+    /// Sends the typed reply through the notification itself, in the background.
+    fn send_reply(&mut self, i: usize) {
+        let c = &mut self.cards[i];
+        let text = c.draft.clone().unwrap_or_default().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        c.status = Some("Sending…");
+        reply::send(c.notif.title.clone(), c.notif.body.clone(), text, self.main.0 as isize, c.hwnd.0 as isize, c.back_to);
+        self.render(i);
     }
 
     /// Saves hush.toml half a second after the last change.
@@ -767,6 +879,9 @@ impl App {
             progress: if c.duration > 0.0 { c.remaining / c.duration } else { 1.0 },
             zoom: c.zoom,
             button_hover: c.button_hover,
+            draft: c.draft.as_deref(),
+            caret: (c.draft_since.elapsed().as_millis() / 530) % 2 == 0,
+            status: c.status,
         };
         if let Ok(b) = self.gfx.begin(c.mem_dc, c.w, c.h) {
             let cfg = card_cfg(&self.cfg, c.expanded, c.notif.id != 0);
@@ -807,7 +922,7 @@ impl App {
                     }
                 }
                 Phase::Hold => {
-                    if !c.hover && c.duration > 0.0 {
+                    if !c.hover && c.draft.is_none() && c.status != Some("Sending…") && c.duration > 0.0 {
                         c.remaining -= dt;
                     }
                     if c.duration > 0.0 && c.remaining <= 0.0 {
@@ -1116,7 +1231,7 @@ impl App {
                 replay = true;
             }
             Act::Sound(i) => {
-                if i == 4 {
+                if SOUNDS[i as usize] == "custom" {
                     let owner = self.settings.as_ref().map(|s| s.ps.panel.hwnd).unwrap_or(self.main);
                     match pick_wav(owner) {
                         Some(f) => {
@@ -1133,7 +1248,7 @@ impl App {
             Act::CycleSound => {
                 let cur = SOUNDS.iter().position(|s| *s == self.cfg.effects.sound).unwrap_or(0);
                 let mut next = (cur + 1) % SOUNDS.len();
-                if next == 4 && self.cfg.effects.sound_file.is_empty() {
+                if SOUNDS[next] == "custom" && self.cfg.effects.sound_file.is_empty() {
                     next = 0;
                 }
                 self.cfg.effects.sound = SOUNDS[next].into();
@@ -1278,7 +1393,31 @@ impl App {
 
 unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            // Cards never take focus, except while you type a reply in one.
+            let typing = with_app(|app| app.index_of(hwnd).map(|i| app.cards[i].draft.is_some())).flatten().unwrap_or(false);
+            return LRESULT(if typing { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
+        }
+        WM_CHAR => {
+            with_app(|app| app.reply_key(hwnd, wp.0 as u32));
+            return LRESULT(0);
+        }
+        WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
+            with_app(|app| app.reply_key(hwnd, 0x1b));
+            return LRESULT(0);
+        }
+        WM_ACTIVATE if (wp.0 & 0xffff) as u32 == WA_INACTIVE => {
+            // Clicked away from an empty reply box: put the buttons back.
+            with_app(|app| {
+                if let Some(i) = app.index_of(hwnd) {
+                    if app.cards[i].draft.as_deref() == Some("") {
+                        app.cards[i].draft = None;
+                        app.render(i);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
         WM_SETCURSOR => {
             if let Ok(c) = LoadCursorW(None, IDC_HAND) {
                 SetCursor(Some(c));
@@ -1321,7 +1460,7 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     c.close_hover = false;
                     c.button_hover = -1;
                     c.tracking = false;
-                    if c.expanded {
+                    if c.expanded && c.draft.is_none() && c.status.is_none() {
                         c.expanded = false;
                         app.resize_card(i);
                     }
@@ -1339,13 +1478,45 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let internal = c.notif.id == 0;
                 let aumid = c.notif.aumid.clone();
                 let open = !c.close_hover && app.cfg.behavior.open_app_on_click;
+                // Typing a reply: only the Send button and the close button do anything.
+                if c.status.is_some() {
+                    return None;
+                }
+                if c.draft.is_some() {
+                    if c.close_hover {
+                        app.cards[i].draft = None;
+                        app.dismiss_keep(i);
+                    } else {
+                        let x = (lp.0 & 0xffff) as i16 as f32;
+                        let s = app.gfx.scale * SHADOW;
+                        let ch = c.h as f32 - s * 2.0;
+                        let ccfg = card_cfg(&app.cfg, true, true).into_owned();
+                        let btns = app.gfx.action_rects(&ccfg, ch);
+                        if btns.len() == 2 && x >= btns[1].2 - app.gfx.px(52.0) {
+                            app.send_reply(i);
+                        }
+                    }
+                    return None;
+                }
+                if button == 0 && config::can_reply(&c.notif.app) {
+                    // Reply: type right here in the card.
+                    let c = &mut app.cards[i];
+                    c.draft = Some(String::new());
+                    c.back_to = GetForegroundWindow().0 as isize;
+                    c.draft_since = Instant::now();
+                    c.button_hover = -1;
+                    force_foreground(hwnd);
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+                    app.render(i);
+                    return None;
+                }
                 if button == 0 {
                     // Reply: open Notification Center, then find this notification
                     // there and put the cursor in its Reply box.
                     let n = &app.cards[i].notif;
-                    reply::start(n.app.clone(), n.title.clone(), n.body.clone());
+                    reply::open(n.title.clone(), n.body.clone());
                     app.dismiss_keep(i);
-                    return Some(("ms-actioncenter:".to_string(), None));
+                    return None;
                 }
                 app.dismiss(i);
                 if aumid.is_empty() || !(open || button == 1) {
@@ -1588,6 +1759,25 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_TIMER if wp.0 == SAVE_TIMER_ID => {
             with_app(|a| a.flush_save());
+            LRESULT(0)
+        }
+        reply::WM_REPLY_DONE => {
+            with_app(|a| {
+                if let Some(i) = a.index_of(HWND(lp.0 as *mut _)) {
+                    let c = &mut a.cards[i];
+                    c.draft = None;
+                    if wp.0 == 1 {
+                        c.status = Some("Sent ✓");
+                        c.remaining = c.remaining.min(1.2);
+                        c.hover = false;
+                    } else {
+                        // Notification Center is showing the reply instead.
+                        c.status = None;
+                        a.dismiss_keep(i);
+                    }
+                    a.ensure_timer();
+                }
+            });
             LRESULT(0)
         }
         WM_QUERYENDSESSION => LRESULT(1),

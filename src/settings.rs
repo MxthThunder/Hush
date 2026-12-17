@@ -182,7 +182,7 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     ui.g.push_clip(rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0));
     ui.g.fade.set(alpha);
     let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(px0, py0) * ui.base;
-    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1 };
+    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1, draft: None, caret: false, status: None };
     let (ax, ay) = crate::config::anim_offset(&cfg.behavior.position, dx, dy);
     ui.g.draw_card(&ui.b, cfg, &ds, ax * s, ay * s, &base);
     ui.g.fade.set(1.0);
@@ -226,7 +226,7 @@ fn tab_skins(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let cx0 = tx + (tw - cw_l) / 2.0;
         let cy0 = ty + 8.0 + (66.0 - ch_l).max(0.0) / 2.0;
         let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(cx0, cy0) * ui.base;
-        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k, button_hover: -1 };
+        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k, button_hover: -1, draft: None, caret: false, status: None };
         ui.g.draw_card(&ui.b, &cfg, &ds, 0.0, 0.0, &base);
         ui.g.set_transform(&ui.base);
         let ink = if dark { rgba(0.95, 0.93, 0.97, 1.0) } else { ui.t.ink };
@@ -362,7 +362,7 @@ fn tab_motion(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.section("Sound", x, y, w);
     let sounds = crate::SOUNDS;
     let sel = sounds.iter().position(|s| *s == e.sound).unwrap_or(0);
-    ui.segmented("sound", &["Off", "Soft", "Chime", "Mail", "File…"], sel, x, y + 20.0, w, |i| Act::Sound(i as u8));
+    ui.segmented("sound", &["Off", "Soft", "Chime", "Mail", "Pop", "File…"], sel, x, y + 20.0, w, |i| Act::Sound(i as u8));
     y += 60.0;
     if e.sound == "custom" && !e.sound_file.is_empty() {
         let name = std::path::Path::new(&e.sound_file).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -651,7 +651,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
         let _ = sc;
         if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1 };
+                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None };
                 app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }
@@ -663,7 +663,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
     long.id = 1;
     long.title = "Freddy".into();
     long.body = "Hey, are you coming tomorrow? We're meeting at 6 near the main gate, then going for food after the session. Bring the charger too!".into();
-    for (i, idx) in [0usize, 2].iter().enumerate() {
+    for (i, idx) in [0usize, 2, 0, 2].iter().enumerate() {
         if let Some(sk) = skins.get(*idx) {
             app.cfg.appearance = sk.look.clone();
         }
@@ -672,7 +672,9 @@ pub fn screenshots(app: &mut App, dir: &str) {
         let h = (app.gfx.card_height(&cfg, &long) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
         if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                let ds = DrawState { notif: &long, time: "12:41", hover: true, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: 0 };
+                // shots 2 and 3: typing a reply right in the card
+                let draft = if i >= 2 { Some(if i == 2 { "On my way, 10 mins!" } else { "" }) } else { None };
+                let ds = DrawState { notif: &long, time: "12:41", hover: true, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: if i >= 2 { -1 } else { 0 }, draft, caret: true, status: None };
                 app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }

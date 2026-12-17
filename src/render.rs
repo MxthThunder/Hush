@@ -38,6 +38,9 @@ pub struct DrawState<'a> {
     pub progress: f32, // 1 = full time left, 0 = none
     pub zoom: f32,     // 1 = normal size (used by the "pop" animation)
     pub button_hover: i8, // action button under the mouse: 0 Reply, 1 Open, -1 none
+    pub draft: Option<&'a str>, // reply being typed in the card
+    pub caret: bool,
+    pub status: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -596,9 +599,45 @@ impl Gfx {
             self.text(b, &st.notif.body, &self.body_f(cfg, true), rect(x, y, right_edge, y + bh), with_alpha(text, 0.85));
         }
 
-        // Reply / Open buttons (expanded cards)
+        // Reply / Open buttons (expanded cards), or the reply box while typing
         let btns = self.action_rects(cfg, ch);
-        if btns.len() == 2 {
+        if btns.len() == 2 && (st.draft.is_some() || st.status.is_some()) {
+            let (l, t, _, bt) = btns[0];
+            let (_, _, r, _) = btns[1];
+            if let Some(msg) = st.status {
+                let f = self.fmt(&a.font, self.px(11.5), 600, false, Align::Center, true);
+                let rr = rect(l, t, r, bt);
+                self.fill_round(b, rr, self.px(8.0), with_alpha(accent, 0.25));
+                self.text(b, msg, &f, rr, text);
+            } else {
+                let draft = st.draft.unwrap_or("");
+                let send_w = self.px(52.0);
+                let field = rect(l, t, r - send_w - self.px(6.0), bt);
+                self.fill_round(b, field, self.px(8.0), with_alpha(bg, 0.9));
+                self.stroke_round(b, field, self.px(8.0), with_alpha(accent, 0.9), self.px(1.2));
+                let f = self.fmt(&a.font, self.px(11.5), 500, false, Align::Left, true);
+                let inner = rect(field.left + self.px(8.0), field.top, field.right - self.px(6.0), field.bottom);
+                if draft.is_empty() {
+                    self.text(b, "Type a reply, Enter to send", &f, inner, with_alpha(muted, 0.9));
+                    if st.caret {
+                        self.text(b, "|", &f, inner, text);
+                    }
+                } else {
+                    // Show the end of long replies.
+                    let fit = (((inner.right - inner.left) / (self.px(11.5) * 0.52)) as usize).max(4);
+                    let chars: Vec<char> = draft.chars().collect();
+                    let shown: String = if chars.len() > fit { std::iter::once('…').chain(chars[chars.len() - fit + 1..].iter().copied()).collect() } else { draft.to_string() };
+                    let shown = if st.caret { format!("{shown}|") } else { shown };
+                    self.text(b, &shown, &f, inner, text);
+                }
+                let send = rect(r - send_w, t, r, bt);
+                let hot = st.button_hover == 1;
+                self.fill_round(b, send, self.px(8.0), with_alpha(accent, if hot { 1.0 } else { 0.8 }));
+                let ink = if luma(accent) > 0.55 { rgba(0.12, 0.1, 0.15, 1.0) } else { rgba(1.0, 1.0, 1.0, 1.0) };
+                let fb = self.fmt(&a.font, self.px(11.5), 700, false, Align::Center, true);
+                self.text(b, "Send", &fb, send, ink);
+            }
+        } else if btns.len() == 2 {
             let labels = [if crate::config::can_reply(&st.notif.app) { "Reply" } else { "Actions" }, "Open app"];
             let f = self.fmt(&a.font, self.px(11.5), 600, false, Align::Center, true);
             for (i, (l, t, r, bt)) in btns.iter().enumerate() {

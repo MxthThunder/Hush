@@ -15,6 +15,9 @@ const OFF: i32 = -32000;
 
 /// The Notification Center window, as last seen by the hook.
 pub static NOTIFICATION_CENTER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// While set, Notification Center is kept off-screen: Hush is sending a reply
+/// through it in the background.
+pub static SILENT_CENTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use std::sync::atomic::Ordering;
 
 thread_local! {
@@ -90,7 +93,9 @@ unsafe extern "system" fn on_event(
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else { return };
         let s = &mut *s;
-        if !is_banner(hwnd, &s.titles, &mut s.logged) {
+        let banner = is_banner(hwnd, &s.titles, &mut s.logged);
+        let silent_center = SILENT_CENTER.load(Ordering::Relaxed) && NOTIFICATION_CENTER.load(Ordering::Relaxed) == hwnd.0 as isize;
+        if !banner && !silent_center {
             return;
         }
         let mut r = RECT::default();
