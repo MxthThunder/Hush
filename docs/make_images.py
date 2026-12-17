@@ -197,6 +197,23 @@ def build(D, out):
         y += rh[r] + gap
     skins.save(os.path.join(docs, "skins.png"), optimize=True)
 
+    # extras: the OTP Copy button, and the Auto skin in light/dark
+    def grid(names, cols, k):
+        ims = [scaled(crop_alpha(load(os.path.join(D, n + ".bmp")), 2), k) for n in names]
+        cw = max(i.width for i in ims)
+        rows = [ims[r:r + cols] for r in range(0, len(ims), cols)]
+        rh = [max(i.height for i in r) for r in rows]
+        g = Image.new("RGBA", (cols * cw + (cols - 1) * gap, sum(rh) + gap * (len(rows) - 1)), (0, 0, 0, 0))
+        y = 0
+        for r, row in enumerate(rows):
+            for c, im in enumerate(row):
+                g.alpha_composite(im, (c * (cw + gap) + (cw - im.width) // 2, y + (rh[r] - im.height) // 2))
+            y += rh[r] + gap
+        return g
+    grid(["otp-hover", "otp-copied"], 2, 0.6).save(os.path.join(docs, "otp.png"), optimize=True)
+    grid(["auto-light-blue", "auto-dark-blue", "auto-light-rose", "auto-dark-rose"], 2, 0.6).save(os.path.join(docs, "auto-skin.png"), optimize=True)
+    crop_alpha(load(os.path.join(D, "menu-update.bmp")), 4).save(os.path.join(docs, "menu-update.png"), optimize=True)
+
     # Store screenshots, 1920x1080
     W, H = 1920, 1080
     big, small = font(True, 56), font(False, 30)
