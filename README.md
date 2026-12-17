@@ -15,12 +15,18 @@ little memory. Notification Center still keeps your full notification history.
 **Just one file:** download **[`hush.exe`](../../releases/latest/download/hush.exe)**
 from the [latest release](../../releases/latest). That's it — no installer, nothing else to grab.
 
-On first run Hush creates everything else next to itself:
+On first run Hush creates its data folder at **`%APPDATA%\Hush`**
+(paste that into File Explorer's address bar to open it):
 
 | Created automatically | What it is |
 |---|---|
 | `hush.toml` | Your settings, saved by the Customise window. |
-| `skins/` | Your own skins. Comes with one example, "Lavender pill". |
+| `skins\` | Your own skins. Comes with one example, "Lavender pill". |
+| `hush.log` | Error log, only written if something goes wrong. |
+
+Because your settings live in AppData, you can move or replace `hush.exe`
+(for example, when updating) without losing them. Settings from older versions
+that were kept next to the exe are copied over automatically.
 
 Want to build it yourself instead? See [Building from source](#building-from-source).
 
@@ -30,8 +36,8 @@ Want to build it yourself instead? See [Building from source](#building-from-sou
 
 > Using an older Hush or notipop? Quit it from its tray icon first.
 
-1. **Put `hush.exe` in its own folder**, e.g. `C:\Users\<you>\Hush\`
-   (not Downloads — your settings are kept next to it).
+1. **Put `hush.exe` somewhere it can stay**, e.g. `C:\Users\<you>\Hush\`.
+   (Your settings are kept separately in `%APPDATA%\Hush`.)
 2. **Run `hush.exe`** and click **Allow** when Windows asks to let Hush read
    your notifications. (If you missed it: **Settings > Privacy & security >
    Notifications** > turn on **"Allow apps to access your notifications"**.)
@@ -106,13 +112,13 @@ saved as you go. Click the preview to replay the animation.
 
 ## Skins
 
-Skins are small `.toml` files in the `skins` folder next to `hush.exe`.
+Skins are small `.toml` files in `%APPDATA%\Hush\skins`.
 **Save current look** writes one for you. Share the file, and anyone can drop
 it into their own `skins` folder; it shows up in the Skins tab and the menu.
 
 ## Settings file
 
-Everything is stored in `hush.toml` next to the exe. You normally don't need to
+Everything is stored in `%APPDATA%\Hush\hush.toml`. You normally don't need to
 touch it, but you can edit it and pick **About > Reload settings**. Apps you
 haven't customised can also be listed in `ignore_apps` to hide them.
 
@@ -125,7 +131,7 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 - Images inside notifications aren't shown, only the app name, title and text.
 - Emojis show in black and white.
 - The Glass skin is see-through but can't blur what's behind it.
-- If something goes wrong, check `hush.log` in the same folder.
+- If something goes wrong, check `%APPDATA%\Hush\hush.log`.
 
 ## Privacy & safety
 
@@ -144,8 +150,8 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 
 ## Uninstall
 
-Tray > turn off **Start with Windows**, then tray > **Quit**, and delete the
-folder.
+Tray > turn off **Start with Windows**, then tray > **Quit**. Delete `hush.exe`
+and the `%APPDATA%\Hush` folder.
 
 ---
 
