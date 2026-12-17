@@ -1,4 +1,4 @@
-# Hush skin. Put this file in the "skins" folder next to hush.exe to use it.
+# Hush skin. Put this file in %APPDATA%\Hush\skins to use it.
 name = "Lavender pill"
 
 [appearance]
