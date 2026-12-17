@@ -138,8 +138,18 @@ pub fn build(app: &App, ui: &mut Ui) {
     ui.button("Test", Act::Test, ox + 12.0, y, bw, 40.0, 0);
     ui.button("Customise", Act::OpenSettings, ox + 20.0 + bw, y, bw, 40.0, 1);
     ui.button("Quit", Act::Quit, ox + 28.0 + bw * 2.0, y, bw, 40.0, 2);
-    let hint = if app.menu_pinned { "Pinned · drag the top to move · Esc or tray icon to close" } else { "Drag the top to move · double-click the tray icon for Customise" };
-    ui.text(hint, ox, oy + h - 26.0, W, 16.0, 10.0, 400, with_alpha(t.muted, 0.8), Align::Center);
+    if let Some(v) = &app.update {
+        // a newer Hush is out: the hint line becomes a link to it
+        let r = rect(ox + 12.0, oy + h - 32.0, ox + W - 12.0, oy + h - 8.0);
+        let g = ui.ease("menu:update", if ui.hot(&r) { 1.0 } else { 0.0 });
+        ui.g.gradient_round(r, 12.0, &[mix(t.blush, t.pink, g), mix(t.lav, t.peri, g)]);
+        ui.g.stroke_round(&ui.b, r, 12.0, with_alpha(t.mauve, 0.7), 1.0);
+        ui.text(&format!("Hush {v} is out · click to get it"), r.left, r.top, r.right - r.left, r.bottom - r.top, 10.5, 650, t.ink, Align::Center);
+        ui.hit(r, Act::OpenUpdate);
+    } else {
+        let hint = if app.menu_pinned { "Pinned · drag the top to move · Esc or tray icon to close" } else { "Drag the top to move · double-click the tray icon for Customise" };
+        ui.text(hint, ox, oy + h - 26.0, W, 16.0, 10.0, 400, with_alpha(t.muted, 0.8), Align::Center);
+    }
 }
 
 pub fn cap(s: &str) -> String {

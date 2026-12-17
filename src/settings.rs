@@ -182,7 +182,7 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     ui.g.push_clip(rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0));
     ui.g.fade.set(alpha);
     let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(px0, py0) * ui.base;
-    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1, draft: None, caret: false, status: None };
+    let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1, draft: None, caret: false, status: None, otp: None };
     let (ax, ay) = crate::config::anim_offset(&cfg.behavior.position, dx, dy);
     ui.g.draw_card(&ui.b, cfg, &ds, ax * s, ay * s, &base);
     ui.g.fade.set(1.0);
@@ -226,7 +226,7 @@ fn tab_skins(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let cx0 = tx + (tw - cw_l) / 2.0;
         let cy0 = ty + 8.0 + (66.0 - ch_l).max(0.0) / 2.0;
         let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(cx0, cy0) * ui.base;
-        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k, button_hover: -1, draft: None, caret: false, status: None };
+        let ds = DrawState { notif: &notif, time: "now", hover: false, close_hover: false, progress: 0.6, zoom: 1.0 + 0.03 * k, button_hover: -1, draft: None, caret: false, status: None, otp: None };
         ui.g.draw_card(&ui.b, &cfg, &ds, 0.0, 0.0, &base);
         ui.g.set_transform(&ui.base);
         let ink = if dark { rgba(0.95, 0.93, 0.97, 1.0) } else { ui.t.ink };
@@ -493,6 +493,27 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         ui.toggle_row(label, hint, f, flag_get(app, f), x, y, w, 48.0);
         y += 54.0;
     }
+    y += 6.0;
+    ui.section("Extras", x, y, w);
+    y += 22.0;
+    let sc = &app.cfg.shortcuts;
+    let keys = [(&sc.dismiss_all, "close all"), (&sc.reply_latest, "reply"), (&sc.quiet, "pause")]
+        .iter()
+        .filter(|(k, _)| !k.trim().is_empty())
+        .map(|(k, what)| format!("{k} {what}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut rows = vec![
+        ("Copy button for codes", "Cards with a one-time code (OTP) get a Copy button".to_string(), Flag::OtpCopy),
+        ("Keyboard shortcuts", keys, Flag::Shortcuts),
+    ];
+    if !crate::packaged::is_packaged() {
+        rows.push(("Check for updates", "Looks on GitHub once a day. Nothing is installed for you".to_string(), Flag::UpdateCheck));
+    }
+    for (label, hint, f) in rows {
+        ui.toggle_row(label, &hint, f, flag_get(app, f), x, y, w, 48.0);
+        y += 54.0;
+    }
     y
 }
 
@@ -673,7 +694,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
         let _ = sc;
         if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None };
+                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None, otp: None };
                 app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }
@@ -702,7 +723,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
             let h = (app.gfx.card_height(&app.cfg, &n) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
             if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
                 if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                    let ds = DrawState { notif: &n, time: "15:44", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None };
+                    let ds = DrawState { notif: &n, time: "15:44", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None, otp: None };
                     app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                     let _ = app.gfx.end();
                 }
@@ -739,7 +760,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
         let h = (app.gfx.card_height(&cfg, &gn) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
         if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
-                let ds = DrawState { notif: &gn, time: "now", hover, close_hover: false, progress: 0.7, zoom: 1.0, button_hover: bh, draft: draft.as_deref(), caret: true, status };
+                let ds = DrawState { notif: &gn, time: "now", hover, close_hover: false, progress: 0.7, zoom: 1.0, button_hover: bh, draft: draft.as_deref(), caret: true, status, otp: None };
                 app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }
@@ -762,12 +783,69 @@ pub fn screenshots(app: &mut App, dir: &str) {
             if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
                 // shots 2 and 3: typing a reply right in the card
                 let draft = if i >= 2 { Some(if i == 2 { "On my way, 10 mins!" } else { "" }) } else { None };
-                let ds = DrawState { notif: &long, time: "12:41", hover: true, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: if i >= 2 { -1 } else { 0 }, draft, caret: true, status: None };
+                let ds = DrawState { notif: &long, time: "12:41", hover: true, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: if i >= 2 { -1 } else { 0 }, draft, caret: true, status: None, otp: None };
                 app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
                 let _ = app.gfx.end();
             }
             write_bmp(&format!("{dir}/expanded-{i}.bmp"), w, h, p.pixels());
         }
     }
+    // a card with a one-time code: Copy button, then "Copied"
+    if let Some(sk) = skins.first() {
+        app.cfg.appearance = sk.look.clone();
+    }
+    let mut code = sample_notif(Some("Messages"));
+    code.id = 9;
+    code.title = "HDFC Bank".into();
+    code.body = "704215 is your OTP for login. Valid for 5 minutes. Do not share it with anyone.".into();
+    code.icon = load("gif-logo.png", true);
+    let otp = crate::otp::find(&code.title, &code.body);
+    for (name, bh, status) in [("otp-hover", 0i8, None), ("otp-copied", -1, Some("Copied ✓"))] {
+        let cfg = crate::card_cfg(&app.cfg, true, true).into_owned();
+        let w = (app.gfx.card_width(&cfg) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        let h = (app.gfx.card_height(&cfg, &code) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
+            if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
+                let ds = DrawState { notif: &code, time: "now", hover: true, close_hover: false, progress: 0.7, zoom: 1.0, button_hover: bh, draft: None, caret: false, status, otp: otp.as_deref() };
+                app.gfx.draw_card(&b, &cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
+                let _ = app.gfx.end();
+            }
+            write_bmp(&format!("{dir}/{name}.bmp"), w, h, p.pixels());
+        }
+    }
+    // the Auto skin in light and dark mode, with two accent colours
+    for (name, light, acc) in [
+        ("auto-light-blue", true, (0x00u8, 0x78u8, 0xd4u8)),
+        ("auto-dark-blue", false, (0x00, 0x78, 0xd4)),
+        ("auto-light-rose", true, (0xc3, 0x00, 0x52)),
+        ("auto-dark-rose", false, (0xc3, 0x00, 0x52)),
+    ] {
+        app.cfg.appearance = crate::skins::auto_look_for(light, acc);
+        let n = sample_notif(Some("Auto"));
+        let w = (app.gfx.card_width(&app.cfg) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        let h = (app.gfx.card_height(&app.cfg, &n) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+        if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
+            if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
+                let ds = DrawState { notif: &n, time: "12:41", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None, otp: None };
+                app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
+                let _ = app.gfx.end();
+            }
+            write_bmp(&format!("{dir}/{name}.bmp"), w, h, p.pixels());
+        }
+    }
+    // the menu with an update waiting
+    app.update = Some("0.4.0".into());
+    app.open_menu();
+    for _ in 0..40 {
+        if let Some(m) = app.menu.as_mut() {
+            m.opened = Instant::now() - std::time::Duration::from_secs(2);
+        }
+        app.draw_menu();
+    }
+    if let Some(m) = &app.menu {
+        write_bmp(&format!("{dir}/menu-update.bmp"), m.panel.w, m.panel.h, m.panel.pixels());
+    }
+    app.menu = None;
+    app.update = None;
     let _ = parse_color;
 }

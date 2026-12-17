@@ -66,6 +66,9 @@ pub enum Flag {
     FollowDnd,
     Photos,
     PhotosOnline,
+    OtpCopy,
+    Shortcuts,
+    UpdateCheck,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -113,6 +116,7 @@ pub enum Act {
     OpenToml,
     Reload,
     OpenGithub,
+    OpenUpdate,
     OpenWinSettings,
     Reset,
     Quit,

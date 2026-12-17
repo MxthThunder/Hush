@@ -41,6 +41,8 @@ pub struct DrawState<'a> {
     pub draft: Option<&'a str>, // reply being typed in the card
     pub caret: bool,
     pub status: Option<&'a str>,
+    /// one-time code: the first button becomes "Copy 482913"
+    pub otp: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -698,7 +700,9 @@ impl Gfx {
                 self.text(b, "Send", &fb, send, ink);
             }
         } else if btns.len() == 2 {
-            let labels = [if crate::config::can_reply(&st.notif.app) { "Reply" } else { "Actions" }, "Open app"];
+            let copy = st.otp.map(|c| format!("Copy {c}"));
+            let first = copy.as_deref().unwrap_or(if crate::config::can_reply(&st.notif.app) { "Reply" } else { "Actions" });
+            let labels = [first, "Open app"];
             let f = self.fmt(&a.font, self.px(11.5), 600, false, Align::Center, true);
             for (i, (l, t, r, bt)) in btns.iter().enumerate() {
                 let hot = st.button_hover == i as i8;

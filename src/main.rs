@@ -9,8 +9,10 @@
 
 mod banner;
 mod config;
+mod hotkeys;
 mod listener;
 mod menu;
+mod otp;
 mod photo;
 mod packaged;
 mod quiet;
@@ -18,7 +20,9 @@ mod reply;
 mod render;
 mod settings;
 mod skins;
+mod theme;
 mod ui;
+mod update;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -213,6 +217,8 @@ struct Card {
     draft_since: Instant,
     /// "Sending…" / "Sent" shown in place of the buttons
     status: Option<&'static str>,
+    /// one-time code found in the message (offered as "Copy 482913")
+    otp: Option<String>,
 }
 
 /// Shared state for the tray menu and the settings window.
@@ -263,6 +269,8 @@ pub struct App {
     drag: Option<(Num, (f32, f32))>,
     pub shown_today: u32,
     save_pending: bool,
+    /// a newer Hush on GitHub (e.g. "0.3.7")
+    pub update: Option<String>,
 }
 
 thread_local! {
@@ -362,6 +370,40 @@ fn clipboard_text() -> String {
         }
         let _ = CloseClipboard();
         out
+    }
+}
+
+/// Puts text on the clipboard, kept out of clipboard history (Win+V) and
+/// cloud clipboard, since it's usually a one-time code.
+fn set_clipboard_text(text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe fn put(format: u32, bytes: &[u8]) -> bool {
+        let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return false };
+        let p = GlobalLock(g) as *mut u8;
+        if p.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        let _ = GlobalUnlock(g);
+        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+    }
+    unsafe {
+        let main = HWND(MAIN_HWND.load(Ordering::Relaxed) as _);
+        if OpenClipboard(Some(main)).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let ok = put(CF_UNICODETEXT, bytes);
+        let zero = 0u32.to_le_bytes();
+        let _ = put(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
+        let _ = put(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
+        let _ = put(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
+        let _ = CloseClipboard();
+        ok
     }
 }
 
@@ -560,6 +602,9 @@ pub fn flag_get(app: &App, f: Flag) -> bool {
         Flag::FollowDnd => b.follow_do_not_disturb,
         Flag::Photos => b.sender_photos,
         Flag::PhotosOnline => b.sender_photos_online,
+        Flag::OtpCopy => b.otp_copy,
+        Flag::Shortcuts => app.cfg.shortcuts.enabled,
+        Flag::UpdateCheck => b.check_updates,
     }
 }
 
@@ -673,6 +718,7 @@ impl App {
         if !rule.map(|r| r.silent).unwrap_or(false) {
             play_sound(&self.cfg);
         }
+        let otp = if self.cfg.behavior.otp_copy && notif.id != 0 { otp::find(&notif.title, &notif.body) } else { None };
         let (w, h) = self.card_size(&notif, false);
         self.shown_today += 1;
 
@@ -743,6 +789,7 @@ impl App {
                 back_to: 0,
                 draft_since: Instant::now(),
                 status: None,
+                otp,
             };
             self.cards.insert(0, card);
 
@@ -780,7 +827,13 @@ impl App {
         }
         let Some(draft) = self.cards[i].draft.as_mut() else { return };
         match ch {
-            0x1b => self.cards[i].draft = None,
+            0x1b => {
+                self.cards[i].draft = None;
+                if !self.cards[i].hover {
+                    self.cards[i].expanded = false;
+                    self.resize_card(i);
+                }
+            }
             0x0d => {
                 self.send_reply(i);
                 return;
@@ -888,6 +941,7 @@ impl App {
             draft: c.draft.as_deref(),
             caret: (c.draft_since.elapsed().as_millis() / 530) % 2 == 0,
             status: c.status,
+            otp: c.otp.as_deref(),
         };
         if let Ok(b) = self.gfx.begin(c.mem_dc, c.w, c.h) {
             let cfg = card_cfg(&self.cfg, c.expanded, c.notif.id != 0);
@@ -928,10 +982,11 @@ impl App {
                     }
                 }
                 Phase::Hold => {
-                    if !c.hover && c.draft.is_none() && c.status != Some("Sending…") && c.duration > 0.0 {
+                    let done = c.status.is_some_and(|s| s != "Sending…");
+                    if (!c.hover || done) && c.draft.is_none() && c.status != Some("Sending…") && c.duration > 0.0 {
                         c.remaining -= dt;
                     }
-                    if c.duration > 0.0 && c.remaining <= 0.0 {
+                    if (c.duration > 0.0 || done) && c.remaining <= 0.0 {
                         c.remaining = 0.0;
                         c.phase = Phase::Out;
                         c.t = 0.0;
@@ -1007,6 +1062,94 @@ impl App {
             }
         }
         self.ensure_timer();
+    }
+
+    /// Registers the keyboard shortcuts, and says so once if some are taken.
+    fn apply_shortcuts(&mut self) {
+        let failed = hotkeys::apply(self.main, &self.cfg.shortcuts);
+        if !failed.is_empty() {
+            let list = failed.join(", ");
+            self.info("Shortcut already in use", &format!("{list} is used by another app. Pick other keys under [shortcuts] in hush.toml."), None);
+        }
+    }
+
+    /// A shortcut was pressed.
+    fn hotkey(&mut self, id: i32) {
+        match id {
+            hotkeys::DISMISS_ALL => {
+                for i in 0..self.cards.len() {
+                    if self.cards[i].status == Some("Sending…") {
+                        continue;
+                    }
+                    self.cards[i].draft = None;
+                    self.dismiss_keep(i);
+                }
+            }
+            hotkeys::REPLY_LATEST => self.reply_latest(),
+            hotkeys::QUIET => {
+                self.paused = !self.paused;
+                let (t, b) = if self.paused { ("Hush paused", "Popups are off. Press the shortcut again to turn them back on.") } else { ("Hush is back", "Popups are on again.") };
+                let n = Notif { id: 0, app: "Hush".into(), aumid: String::new(), title: t.into(), body: b.into(), icon: None, photo: None };
+                self.add(n, 2.5, true);
+                self.redraw_panels();
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the reply box on the newest card that can be replied to.
+    fn reply_latest(&mut self) {
+        let Some(i) = self.cards.iter().position(|c| {
+            c.notif.id != 0 && config::can_reply(&c.notif.app) && c.status.is_none() && matches!(c.phase, Phase::In | Phase::Hold)
+        }) else {
+            return;
+        };
+        if !self.cards[i].expanded {
+            self.cards[i].expanded = true;
+            self.resize_card(i);
+        }
+        let c = &mut self.cards[i];
+        if c.draft.is_none() {
+            c.draft = Some(String::new());
+            c.back_to = unsafe { GetForegroundWindow() }.0 as isize;
+        }
+        c.draft_since = Instant::now();
+        c.button_hover = -1;
+        let hwnd = c.hwnd;
+        force_foreground(hwnd);
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+        }
+        self.render(i);
+        self.ensure_timer();
+    }
+
+    /// Copies a card's one-time code and shows "Copied" before it closes.
+    fn copy_code(&mut self, i: usize) {
+        let Some(code) = self.cards[i].otp.clone() else { return };
+        let c = &mut self.cards[i];
+        c.status = Some(if set_clipboard_text(&code) { "Copied ✓" } else { "Couldn't copy" });
+        c.remaining = c.remaining.min(1.4);
+        if c.duration <= 0.0 {
+            c.duration = 1.4;
+            c.remaining = 1.4;
+        }
+        c.button_hover = -1;
+        self.render(i);
+        self.ensure_timer();
+    }
+
+    /// The Auto skin follows Windows' light/dark mode and accent colour.
+    fn follow_theme(&mut self) {
+        if self.cfg.skin != skins::AUTO {
+            return;
+        }
+        let look = skins::auto_look();
+        if look != self.cfg.appearance {
+            self.cfg.appearance = look;
+            self.skins = skins::all();
+            self.after_change(true);
+        }
     }
 
     fn index_of(&self, hwnd: HWND) -> Option<usize> {
@@ -1087,6 +1230,8 @@ impl App {
         banner::set(self.cfg.behavior.hide_windows_banners, &self.cfg.behavior.windows_banner_titles);
         photo::LOCAL.store(self.cfg.behavior.sender_photos, Ordering::Relaxed);
         photo::ONLINE.store(self.cfg.behavior.sender_photos && self.cfg.behavior.sender_photos_online, Ordering::Relaxed);
+        update::ENABLED.store(self.cfg.behavior.check_updates, Ordering::Relaxed);
+        self.apply_shortcuts();
         self.refresh_cards();
         self.redraw_panels();
     }
@@ -1164,6 +1309,9 @@ impl App {
                     Flag::FollowDnd => b.follow_do_not_disturb = !b.follow_do_not_disturb,
                     Flag::Photos => b.sender_photos = !b.sender_photos,
                     Flag::PhotosOnline => b.sender_photos_online = !b.sender_photos_online,
+                    Flag::OtpCopy => b.otp_copy = !b.otp_copy,
+                    Flag::Shortcuts => self.cfg.shortcuts.enabled = !self.cfg.shortcuts.enabled,
+                    Flag::UpdateCheck => b.check_updates = !b.check_updates,
                 }
                 self.ensure_timer();
                 if let Some(m) = self.menu.as_mut() {
@@ -1312,6 +1460,10 @@ impl App {
                 shell_open(GITHUB, None);
                 save = false;
             }
+            Act::OpenUpdate => {
+                shell_open(update::LATEST, None);
+                save = false;
+            }
             Act::OpenWinSettings => {
                 shell_open("ms-settings:notifications", None);
                 save = false;
@@ -1423,6 +1575,10 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if let Some(i) = app.index_of(hwnd) {
                     if app.cards[i].draft.as_deref() == Some("") {
                         app.cards[i].draft = None;
+                        if !app.cards[i].hover {
+                            app.cards[i].expanded = false;
+                            app.resize_card(i);
+                        }
                         app.render(i);
                     }
                 }
@@ -1507,6 +1663,10 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             app.send_reply(i);
                         }
                     }
+                    return None;
+                }
+                if button == 0 && c.otp.is_some() {
+                    app.copy_code(i);
                     return None;
                 }
                 if button == 0 && config::can_reply(&c.notif.app) {
@@ -1791,6 +1951,27 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             });
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            with_app(|a| a.hotkey(wp.0 as i32));
+            LRESULT(0)
+        }
+        update::WM_UPDATE => {
+            with_app(|a| {
+                let Some(v) = update::found() else { return };
+                a.update = Some(v.clone());
+                if a.cfg.update_seen != v {
+                    a.cfg.update_seen = v.clone();
+                    a.save_soon();
+                    a.info(&format!("Hush {v} is out"), "Click to see what's new and download it. You can also update with winget or Scoop.", Some(update::LATEST));
+                }
+                a.redraw_panels();
+            });
+            LRESULT(0)
+        }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            with_app(|a| a.follow_theme());
+            LRESULT(0)
+        }
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             // Windows is shutting down or signing out: keep the latest settings.
@@ -1861,6 +2042,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| {
                 a.work = work_area();
                 a.layout();
+                if msg == WM_SETTINGCHANGE {
+                    a.follow_theme();
+                }
             });
             DefWindowProcW(hwnd, msg, wp, lp)
         }
@@ -2067,6 +2251,7 @@ fn main() {
                 drag: None,
                 shown_today: 0,
                 save_pending: false,
+                update: None,
             })
         });
 
@@ -2077,6 +2262,12 @@ fn main() {
 
         add_tray(main);
         with_app(|a| banner::set(a.cfg.behavior.hide_windows_banners, &a.cfg.behavior.windows_banner_titles));
+        with_app(|a| {
+            update::ENABLED.store(a.cfg.behavior.check_updates, Ordering::Relaxed);
+            a.follow_theme();
+            a.apply_shortcuts();
+        });
+        update::start(main);
         request_access(main);
         with_app(|a| {
             if !a.cfg.welcome_done {

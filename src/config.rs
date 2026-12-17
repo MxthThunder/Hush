@@ -95,6 +95,11 @@ pub struct Behavior {
     /// also download sender pictures that apps only give as web links
     /// (WhatsApp does this). Off unless the user turns it on.
     pub sender_photos_online: bool,
+    /// show a "Copy 482913" button on cards that carry a one-time code
+    pub otp_copy: bool,
+    /// look on GitHub once a day for a newer Hush (not in the Store version,
+    /// which the Store keeps up to date)
+    pub check_updates: bool,
 }
 
 impl Default for Behavior {
@@ -114,7 +119,29 @@ impl Default for Behavior {
             follow_do_not_disturb: true,
             sender_photos: true,
             sender_photos_online: false,
+            otp_copy: true,
+            check_updates: true,
         }
+    }
+}
+
+/// Global keyboard shortcuts, written like "Ctrl+Alt+X". Leave one empty to
+/// turn just that one off.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Shortcuts {
+    pub enabled: bool,
+    /// close every card (they stay in Notification Center)
+    pub dismiss_all: String,
+    /// start typing a reply to the newest card that can be replied to
+    pub reply_latest: String,
+    /// pause / resume popups
+    pub quiet: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self { enabled: true, dismiss_all: "Ctrl+Alt+X".into(), reply_latest: "Ctrl+Alt+R".into(), quiet: "Ctrl+Alt+Q".into() }
     }
 }
 
@@ -143,11 +170,14 @@ pub struct Config {
     pub appearance: Appearance,
     pub effects: Effects,
     pub behavior: Behavior,
+    pub shortcuts: Shortcuts,
     pub rules: Vec<Rule>,
     /// apps that have sent notifications, shown in Settings > Apps
     pub known_apps: Vec<String>,
     /// the "Hush is running" welcome card has been shown
     pub welcome_done: bool,
+    /// newest version we've already shown an "update available" card for
+    pub update_seen: String,
 }
 
 impl Default for Config {
@@ -157,9 +187,11 @@ impl Default for Config {
             appearance: Appearance::default(),
             effects: Effects::default(),
             behavior: Behavior::default(),
+            shortcuts: Shortcuts::default(),
             rules: vec![],
             known_apps: vec![],
             welcome_done: false,
+            update_seen: String::new(),
         }
     }
 }

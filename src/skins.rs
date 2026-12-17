@@ -38,6 +38,47 @@ fn look(layout: &str, radius: f32, bg: &str, border: &str, text: &str, muted: &s
     }
 }
 
+/// Name of the skin that follows Windows' light/dark mode and accent colour.
+pub const AUTO: &str = "Auto";
+
+fn hex(c: (f32, f32, f32)) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c.0), b(c.1), b(c.2))
+}
+
+fn blend(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+}
+
+/// The "Auto" look for a theme: soft tints of the accent on a light card,
+/// or a dark card with the accent glowing through. `accent` is (r, g, b).
+pub fn auto_look_for(light: bool, accent: (u8, u8, u8)) -> Appearance {
+    let acc = (accent.0 as f32 / 255.0, accent.1 as f32 / 255.0, accent.2 as f32 / 255.0);
+    let white = (1.0, 1.0, 1.0);
+    let night = (0.105, 0.098, 0.13);
+    let mut a = Appearance::default();
+    if light {
+        a.background = format!("{}f7", hex(blend(acc, white, 0.9)));
+        a.border = hex(blend(acc, white, 0.62));
+        a.text = hex(blend(acc, (0.1, 0.09, 0.12), 0.88));
+        a.muted = hex(blend(acc, (0.35, 0.33, 0.38), 0.7));
+        a.accents = [0.45, 0.3, 0.58, 0.38, 0.66].iter().map(|t| hex(blend(acc, white, *t))).collect();
+    } else {
+        a.background = format!("{}f2", hex(blend(acc, night, 0.9)));
+        a.border = hex(blend(acc, night, 0.55));
+        a.text = "#f3f1f6".into();
+        a.muted = hex(blend(acc, (0.7, 0.68, 0.74), 0.75));
+        a.accents = [0.15, 0.32, 0.04, 0.24, 0.42].iter().map(|t| hex(blend(acc, white, *t))).collect();
+    }
+    a
+}
+
+/// The "Auto" look for Windows' current theme.
+pub fn auto_look() -> Appearance {
+    // no accent set: Windows' default blue
+    auto_look_for(crate::theme::light_mode(), crate::theme::accent().unwrap_or((0x00, 0x78, 0xd4)))
+}
+
 pub fn builtin() -> Vec<Skin> {
     let mk = |name: &str, look: Appearance| Skin { name: name.into(), look, builtin: true };
     let mut pill = look("pill", 24.0, "#e3f2fbf7", "#bfe3f8", "#1f2a33", "#4f6573", &OCEAN);
@@ -63,6 +104,7 @@ pub fn builtin() -> Vec<Skin> {
         mk("Neon", neon),
         mk("Mint", look("bubble", 16.0, "#e6f7f0f7", "#b8ecd7", "#17302a", "#4d6e64", &MINT)),
         mk("Mono", mono),
+        mk(AUTO, auto_look()),
     ]
 }
 
