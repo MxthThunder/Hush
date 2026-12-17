@@ -1,0 +1,62 @@
+name: Images and Store files
+
+# Renders the README images and Microsoft Store screenshots from Hush's own
+# --shots mode, commits the README images to docs/, and puts the Store package
+# and screenshots on the store-assets branch.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  images:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build hush.exe
+        run: cargo build --release
+      - name: Render screenshots
+        shell: pwsh
+        run: |
+          pip install pillow numpy
+          python docs/make_images.py prepare "$pwd\shots"
+          $env:HUSH_SHOT_SCALE = '2'
+          $p = Start-Process -FilePath ".\target\release\hush.exe" -ArgumentList '--shots', "`"$pwd\shots`"" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'hush --shots timed out' }
+          Get-ChildItem shots | Format-Table Name, Length
+          python docs/make_images.py build "$pwd\shots" "$pwd\out"
+      - name: Build Store package
+        shell: pwsh
+        run: |
+          ./packaging/build-msix.ps1
+          Copy-Item target\*.msix out\store\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images-and-store
+          path: out
+      - name: Commit README images and Store files
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          Copy-Item out\docs\* docs\ -Force
+          git add docs/*.png docs/*.gif
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Update README images [skip ci]"
+            git push origin HEAD:main
+          }
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          git checkout --orphan store-assets
+          git rm -rf . -q
+          Copy-Item out\store\* . -Force
+          git add *.png *.msix
+          git commit -m "Store package and screenshots for Hush $ver"
+          git push -f origin store-assets
