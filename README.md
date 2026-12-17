@@ -84,6 +84,16 @@ accessibility interface (the one screen readers use). Then your previous window
 gets focus back. If anything goes wrong, Notification Center appears with your
 text already typed in, so nothing is lost.
 
+### App icons and sender photos
+
+Each card shows the app's own logo, sized to fill its spot. Plain black or white
+logos get a soft tile behind them when they'd be hard to see on your skin.
+
+When a notification includes a picture of the sender (Teams, Chrome sites and
+many chat apps do), the card shows it as a round photo with the app's logo as a
+small badge. WhatsApp only gives a web link to the photo, so those show up only
+if you turn on **Download sender photos** in Customise > Look (off by default).
+
 ## Do not disturb
 
 When Windows' **Do not disturb** or a **Focus** session is on (or you're
@@ -99,14 +109,14 @@ you want Hush cards anyway.
 Click the tray icon for a compact pastel menu:
 
 - **On/off switch** in the header to pause popups
-- **Skin dots**: one click to switch look
+- **Skin tiles**: a mini card in each skin's own look; one click to switch
 - **Position picker** (9 spots: top, middle or bottom × left, centre or right) and a **Stay** slider
 - Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
 - **Sound**: click to cycle Off / Soft / Chime / Mail / Pop / your own file (WAV, MP3, WMA or M4A)
 - **Test**, **Customise** and **Quit**
 
 It closes when you click outside it or press Esc. Drag its header to move it;
-that pins it as a little floating panel (or use the **Pin** button).
+that pins it as a little floating panel (or use the pin button next to the switch).
 Double-click the tray icon to jump straight to Customise.
 
 ## Customise (settings window)
@@ -117,7 +127,7 @@ saved as you go. Click the preview to replay the animation.
 | Tab | What you can change |
 |---|---|
 | **Skins** | 9 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono). **Save current look** makes your own skin |
-| **Look** | Layout (Card, Pill, Minimal, Bubble), font, width, corners, text sizes, message lines, app badge, real app icons, time bar, clock, shadow |
+| **Look** | Layout (Card, Pill, Minimal, Bubble), font, width, corners, text sizes, message lines, app badge, real app icons, sender photos, time bar, clock, shadow |
 | **Colours** | Background (with opacity), border, text, secondary text, accent palette |
 | **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), speed, how long cards stay (or until closed), cards at once, sound |
 | **Apps** | Per app: its own colour, how long its cards stay, mute it |
@@ -142,14 +152,17 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 
 - Other buttons inside apps' notifications (Mark as read, Like) can't be pressed
   from a Hush card. Use Reply or Open app instead.
-- Images inside notifications aren't shown, only the app name, title and text.
-- Emojis show in black and white.
+- Big pictures inside notifications (like screenshots) aren't shown. Sender
+  photos are.
 - The Glass skin is see-through but can't blur what's behind it.
 - If something goes wrong, check `%APPDATA%\Hush\hush.log`.
 
 ## Privacy & safety
 
-- Hush runs entirely on your PC. It has no network code: nothing is sent anywhere.
+- Hush runs entirely on your PC and sends nothing anywhere. The one thing that
+  can use the internet is **Download sender photos** (off unless you turn it
+  on): it downloads a sender's picture from the web link the app put in its own
+  notification, and nothing else.
 - It reads notifications only through Windows' official notification access,
   which you switch on and can switch off at any time in Settings.
 - Notification text is never written to disk. `hush.log` only records errors.
