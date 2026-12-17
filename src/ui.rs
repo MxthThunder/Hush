@@ -64,6 +64,8 @@ pub enum Flag {
     OpenOnClick,
     RemoveOnDismiss,
     FollowDnd,
+    Photos,
+    PhotosOnline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]

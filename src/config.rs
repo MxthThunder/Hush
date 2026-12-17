@@ -90,6 +90,11 @@ pub struct Behavior {
     pub windows_banner_titles: Vec<String>,
     /// Stay quiet while Windows' Do not disturb / Focus is on.
     pub follow_do_not_disturb: bool,
+    /// show the sender's picture when the notification has one on this PC
+    pub sender_photos: bool,
+    /// also download sender pictures that apps only give as web links
+    /// (WhatsApp does this). Off unless the user turns it on.
+    pub sender_photos_online: bool,
 }
 
 impl Default for Behavior {
@@ -107,6 +112,8 @@ impl Default for Behavior {
             hide_windows_banners: true,
             windows_banner_titles: vec!["New notification".into()],
             follow_do_not_disturb: true,
+            sender_photos: true,
+            sender_photos_online: false,
         }
     }
 }

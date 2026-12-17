@@ -293,13 +293,26 @@ fn tab_look(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         ("Time-left bar", Flag::Progress),
         ("Clock", Flag::Time),
         ("Shadow", Flag::Shadow),
+        ("Sender photos", Flag::Photos),
     ];
     for (i, (label, fl)) in items.iter().enumerate() {
         let col = (i % 2) as f32;
         let row = (i / 2) as f32;
         ui.toggle_row(label, "", *fl, flag_get(app, *fl), x + col * (cw + 8.0), y + row * 46.0, cw, 40.0);
     }
-    y + 3.0 * 46.0
+    y += 3.0 * 46.0;
+    // web photos: off unless turned on, and only matters with sender photos on
+    ui.toggle_row(
+        "Download sender photos",
+        "For apps like WhatsApp that only link to the photo online",
+        Flag::PhotosOnline,
+        flag_get(app, Flag::PhotosOnline),
+        x,
+        y,
+        w,
+        48.0,
+    );
+    y + 54.0
 }
 
 fn tab_colours(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
@@ -625,6 +638,15 @@ pub fn screenshots(app: &mut App, dir: &str) {
     if let Some(m) = &app.menu {
         write_bmp(&format!("{dir}/menu.bmp"), m.panel.w, m.panel.h, m.panel.pixels());
     }
+    // and pinned
+    app.menu_pinned = true;
+    for _ in 0..40 {
+        app.draw_menu();
+    }
+    if let Some(m) = &app.menu {
+        write_bmp(&format!("{dir}/menu-pinned.bmp"), m.panel.w, m.panel.h, m.panel.pixels());
+    }
+    app.menu_pinned = false;
     app.menu = None;
     app.open_settings();
     for tab in 0..7u8 {
@@ -656,6 +678,36 @@ pub fn screenshots(app: &mut App, dir: &str) {
                 let _ = app.gfx.end();
             }
             write_bmp(&format!("{dir}/skin-{i}.bmp"), w, h, p.pixels());
+        }
+    }
+    // sender photos and app logos (test pictures in the shots folder, if there)
+    let load = |name: &str, logo: bool| {
+        crate::photo::load_for_shots(&format!("{dir}/{name}"), logo)
+    };
+    let logo = load("test-logo.png", true);
+    let dark = load("test-dark.png", true);
+    let tile = load("test-tile.png", true);
+    let face = load("test-photo.jpg", false);
+    for (si, idx) in [0usize, 2, 4].iter().enumerate() {
+        let Some(sk) = skins.get(*idx) else { continue };
+        app.cfg.appearance = sk.look.clone();
+        let variants = [(logo.clone(), None), (logo.clone(), face.clone()), (dark.clone(), None), (tile.clone(), None)];
+        for (vi, (icon, photo)) in variants.into_iter().enumerate() {
+            let mut n = sample_notif(Some("WhatsApp"));
+            n.title = "Hari Shankaran KCG".into();
+            n.body = "Hdjd 😂🔥💜 see you at 6".into();
+            n.icon = icon;
+            n.photo = photo;
+            let w = (app.gfx.card_width(&app.cfg) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+            let h = (app.gfx.card_height(&app.cfg, &n) + app.gfx.px(SHADOW) * 2.0).ceil() as i32;
+            if let Some(p) = Panel::new(WS_EX_TOOLWINDOW, w!("shot"), 0, 0, w, h) {
+                if let Ok(b) = app.gfx.begin(p.dc(), w, h) {
+                    let ds = DrawState { notif: &n, time: "15:44", hover: false, close_hover: false, progress: 0.6, zoom: 1.0, button_hover: -1, draft: None, caret: false, status: None };
+                    app.gfx.draw_card(&b, &app.cfg, &ds, 0.0, 0.0, &Matrix3x2::identity());
+                    let _ = app.gfx.end();
+                }
+                write_bmp(&format!("{dir}/avatar-{si}-{vi}.bmp"), w, h, p.pixels());
+            }
         }
     }
     // hovered (expanded) cards with Reply / Open buttons

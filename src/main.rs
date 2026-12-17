@@ -11,6 +11,7 @@ mod banner;
 mod config;
 mod listener;
 mod menu;
+mod photo;
 mod packaged;
 mod quiet;
 mod reply;
@@ -254,6 +255,8 @@ pub struct App {
     pub skins: Vec<skins::Skin>,
     pub menu: Option<PanelState>,
     pub menu_pinned: bool,
+    /// rows of skin tiles in the tray menu (set when it opens)
+    pub menu_rows: usize,
     menu_closed: Instant,
     pub settings: Option<SettingsState>,
     pub anims: HashMap<String, f32>,
@@ -303,6 +306,7 @@ pub fn sample_notif(app: Option<&str>) -> Notif {
         title: "Freddy sent you a message".into(),
         body: "This is a live preview. Every change you make shows up here straight away.".into(),
         icon: None,
+        photo: None,
     }
 }
 
@@ -554,6 +558,8 @@ pub fn flag_get(app: &App, f: Flag) -> bool {
         Flag::OpenOnClick => b.open_app_on_click,
         Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss,
         Flag::FollowDnd => b.follow_do_not_disturb,
+        Flag::Photos => b.sender_photos,
+        Flag::PhotosOnline => b.sender_photos_online,
     }
 }
 
@@ -1055,7 +1061,7 @@ impl App {
     }
 
     fn info(&mut self, title: &str, body: &str, link: Option<&str>) {
-        let n = Notif { id: 0, app: "Hush".into(), aumid: link.unwrap_or("").into(), title: title.into(), body: body.into(), icon: None };
+        let n = Notif { id: 0, app: "Hush".into(), aumid: link.unwrap_or("").into(), title: title.into(), body: body.into(), icon: None, photo: None };
         self.add(n, 12.0, true);
     }
 
@@ -1067,6 +1073,7 @@ impl App {
             title: "Looking good ✨".into(),
             body: "This is a test popup. Hover to pause it, click to dismiss.".into(),
             icon: None,
+            photo: None,
         };
         let d = self.cfg.behavior.duration_secs;
         self.add(n, d, true);
@@ -1078,6 +1085,8 @@ impl App {
             self.save_soon();
         }
         banner::set(self.cfg.behavior.hide_windows_banners, &self.cfg.behavior.windows_banner_titles);
+        photo::LOCAL.store(self.cfg.behavior.sender_photos, Ordering::Relaxed);
+        photo::ONLINE.store(self.cfg.behavior.sender_photos && self.cfg.behavior.sender_photos_online, Ordering::Relaxed);
         self.refresh_cards();
         self.redraw_panels();
     }
@@ -1153,6 +1162,8 @@ impl App {
                     Flag::OpenOnClick => b.open_app_on_click = !b.open_app_on_click,
                     Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss = !b.remove_from_windows_on_dismiss,
                     Flag::FollowDnd => b.follow_do_not_disturb = !b.follow_do_not_disturb,
+                    Flag::Photos => b.sender_photos = !b.sender_photos,
+                    Flag::PhotosOnline => b.sender_photos_online = !b.sender_photos_online,
                 }
                 self.ensure_timer();
                 if let Some(m) = self.menu.as_mut() {
@@ -1786,6 +1797,20 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| a.flush_save());
             LRESULT(0)
         }
+        listener::WM_PHOTO => {
+            // a sender photo finished downloading: put it on its card
+            with_app(|a| {
+                for (id, p) in listener::take_photos() {
+                    for i in 0..a.cards.len() {
+                        if a.cards[i].notif.id == id && id != 0 {
+                            a.cards[i].notif.photo = Some(p.clone());
+                            a.render(i);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_NEW_NOTIFICATION => {
             with_app(|a| {
                 let fresh: Vec<Notif> = a.rx.try_iter().collect();
@@ -2006,6 +2031,8 @@ fn main() {
             }
         };
 
+        photo::LOCAL.store(cfg.behavior.sender_photos, Ordering::Relaxed);
+        photo::ONLINE.store(cfg.behavior.sender_photos && cfg.behavior.sender_photos_online, Ordering::Relaxed);
         let (tx, rx) = channel();
         if shots.is_none() {
             let poll = cfg.behavior.poll_ms;
@@ -2027,6 +2054,7 @@ fn main() {
                 skins: skins::all(),
                 menu: None,
                 menu_pinned: false,
+                menu_rows: 2,
                 menu_closed: Instant::now(),
                 settings: None,
                 anims: HashMap::new(),

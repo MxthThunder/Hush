@@ -5,18 +5,37 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::render::{color, mix, rect, with_alpha, Align};
+use windows_numerics::{Matrix3x2, Vector2};
 use crate::ui::{Act, Flag, Num, Panel, Ui, UI_FONT};
 use crate::{flag_get, num_frac, num_label, App, PanelState};
 
 /// shadow margin around the panel (logical px)
 pub const M: f32 = 16.0;
 pub const W: f32 = 304.0;
-pub const H: f32 = 508.0;
+/// menu height without the skin grid
+const BASE_H: f32 = 472.0;
+/// skin tiles per row, and the most rows the menu shows
+const COLS: usize = 4;
+const MAX_ROWS: usize = 3;
+const TILE_H: f32 = 42.0;
+const TILE_GAP: f32 = 8.0;
+
+/// Rows of skin tiles for this many skins.
+pub fn skin_rows(n: usize) -> usize {
+    n.div_ceil(COLS).clamp(1, MAX_ROWS)
+}
+
+/// Menu height for this many rows of skin tiles.
+pub fn height(rows: usize) -> f32 {
+    BASE_H + rows as f32 * (TILE_H + TILE_GAP)
+}
 
 pub fn build(app: &App, ui: &mut Ui) {
     let (ox, oy) = (M, M);
     let t = crate::ui::theme();
-    ui.shadowed_panel(rect(ox, oy, ox + W, oy + H), 20.0);
+    let rows = app.menu_rows.max(1);
+    let h = height(rows);
+    ui.shadowed_panel(rect(ox, oy, ox + W, oy + h), 20.0);
 
     // header
     let hdr = rect(ox + 8.0, oy + 8.0, ox + W - 8.0, oy + 74.0);
@@ -37,37 +56,51 @@ pub fn build(app: &App, ui: &mut Ui) {
     };
     ui.text(&sub, ox + 70.0, oy + 42.0, 110.0, 18.0, 11.0, 500, t.muted, Align::Left);
     // pin: keeps the menu open as a little floating panel
-    let pin = rect(ox + W - 128.0, oy + 30.0, ox + W - 76.0, oy + 52.0);
-    let phot = ui.hot(&pin);
-    let pk = ui.ease("menu:pin", if app.menu_pinned { 1.0 } else { 0.0 });
-    ui.boxr(pin, 8.0, mix(if phot { t.surface } else { with_alpha(t.surface, 0.6) }, t.peri, pk), Some(with_alpha(t.mauve, 0.5 + pk * 0.5)));
-    ui.text(if app.menu_pinned { "Pinned" } else { "Pin" }, pin.left, pin.top, pin.right - pin.left, 22.0, 10.5, 650, t.ink, Align::Center);
+    let pin = rect(ox + W - 108.0, oy + 26.0, ox + W - 78.0, oy + 56.0);
+    pin_button(ui, pin, app.menu_pinned);
     ui.hit(pin, Act::Pin);
     let sw = rect(ox + W - 66.0, oy + 30.0, ox + W - 26.0, oy + 52.0);
     ui.switch("menu:on", sw.left, sw.top, !app.paused);
     ui.hit(rect(sw.left - 6.0, sw.top - 6.0, sw.right + 6.0, sw.bottom + 6.0), Act::Toggle(Flag::Enabled));
 
-    // skins
+    // skins: a grid of little preview cards, one per skin
     let mut y = oy + 88.0;
     ui.section("Skin", ox + 18.0, y, 100.0);
+    let n = app.skins.len();
+    let slots = rows * COLS;
+    // more skins than fit: the last tile becomes "+N more" and opens Customise
+    let shown = if n > slots { slots - 1 } else { n };
+    let tw = (W - 36.0 - TILE_GAP * (COLS as f32 - 1.0)) / COLS as f32;
     let mut label = app.cfg.skin.clone();
-    let n = app.skins.len().min(8);
-    let gap = (W - 36.0) / 8.0;
-    let mut hovered = None;
-    for (i, sk) in app.skins.iter().take(n).enumerate() {
-        let cx = ox + 18.0 + gap / 2.0 + i as f32 * gap;
-        let cy = y + 36.0;
-        let r = rect(cx - 15.0, cy - 15.0, cx + 15.0, cy + 15.0);
+    for i in 0..shown.min(n) {
+        let sk = &app.skins[i];
+        let (col, row) = ((i % COLS) as f32, (i / COLS) as f32);
+        let x = ox + 18.0 + col * (tw + TILE_GAP);
+        let ty = y + 24.0 + row * (TILE_H + TILE_GAP);
+        let r = rect(x, ty, x + tw, ty + TILE_H);
         if ui.hot(&r) {
-            hovered = Some(sk.name.clone());
+            label = sk.name.clone();
         }
-        skin_dot(ui, sk, cx, cy, 13.0, sk.name == app.cfg.skin);
+        skin_tile(ui, sk, r, sk.name == app.cfg.skin);
         ui.hit(r, Act::Skin(i));
     }
-    if let Some(h) = hovered {
-        label = h;
+    if n > slots {
+        let i = slots - 1;
+        let (col, row) = ((i % COLS) as f32, (i / COLS) as f32);
+        let x = ox + 18.0 + col * (tw + TILE_GAP);
+        let ty = y + 24.0 + row * (TILE_H + TILE_GAP);
+        let r = rect(x, ty, x + tw, ty + TILE_H);
+        let g = ui.ease("menu:more", if ui.hot(&r) { 1.0 } else { 0.0 });
+        ui.boxr(r, 11.0, mix(t.surface, t.lav, 0.4 + g * 0.6), Some(with_alpha(t.mauve, 0.7)));
+        ui.text(&format!("+{} more", n - shown), r.left, r.top, tw, TILE_H, 11.0, 650, t.ink, Align::Center);
+        if g > 0.5 {
+            label = "Open Customise > Skins".into();
+        }
+        ui.hit(r, Act::OpenSettings);
     }
-    ui.text(&label, ox + W - 160.0, y, 142.0, 16.0, 11.0, 600, t.ink, Align::Right);
+    ui.text(&label, ox + W - 178.0, y, 160.0, 16.0, 11.0, 600, t.ink, Align::Right);
+
+    y += 24.0 + rows as f32 * (TILE_H + TILE_GAP) - TILE_GAP - 66.0 + 14.0;
 
     // corner + time
     y += 66.0;
@@ -106,7 +139,7 @@ pub fn build(app: &App, ui: &mut Ui) {
     ui.button("Customise", Act::OpenSettings, ox + 20.0 + bw, y, bw, 40.0, 1);
     ui.button("Quit", Act::Quit, ox + 28.0 + bw * 2.0, y, bw, 40.0, 2);
     let hint = if app.menu_pinned { "Pinned · drag the top to move · Esc or tray icon to close" } else { "Drag the top to move · double-click the tray icon for Customise" };
-    ui.text(hint, ox, oy + H - 26.0, W, 16.0, 10.0, 400, with_alpha(t.muted, 0.8), Align::Center);
+    ui.text(hint, ox, oy + h - 26.0, W, 16.0, 10.0, 400, with_alpha(t.muted, 0.8), Align::Center);
 }
 
 pub fn cap(s: &str) -> String {
@@ -127,29 +160,114 @@ pub fn logo(ui: &Ui, x: f32, y: f32, d: f32) {
     ui.g.fill_round(&ui.b, rect(x + d * 0.40, y + d * 0.55, x + d * 0.70, y + d * 0.61), d * 0.03, t.peri);
 }
 
-/// A skin shown as a little round swatch.
-pub fn skin_dot(ui: &Ui, sk: &crate::skins::Skin, cx: f32, cy: f32, r: f32, selected: bool) {
-    let hot = ui.hot(&rect(cx - r - 2.0, cy - r - 2.0, cx + r + 2.0, cy + r + 2.0));
-    let rr = if hot { r + 1.5 } else { r };
-    if selected {
-        ui.g.ring(&ui.b, cx, cy, rr + 3.5, ui.t.ink, 1.6);
+/// The pin button: a pushpin that leans over when unpinned and stands up
+/// (on a coloured tile) when the menu is pinned.
+fn pin_button(ui: &mut Ui, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, pinned: bool) {
+    let t = crate::ui::theme();
+    let hot = ui.hot(&r);
+    let pk = ui.ease("menu:pin", if pinned { 1.0 } else { 0.0 });
+    let hk = ui.ease("menu:pin-hot", if hot { 1.0 } else { 0.0 });
+    let rad = 9.0;
+    // tile: soft white normally, periwinkle-to-sky when pinned
+    ui.g.fill_round(&ui.b, r, rad, with_alpha(t.surface, 0.55 + 0.35 * hk));
+    if pk > 0.01 {
+        let mut a = t.peri;
+        let mut b = t.sky;
+        a.a *= pk;
+        b.a *= pk;
+        ui.g.gradient_round(r, rad, &[a, b]);
     }
-    let mut bg = color(&sk.look.background);
-    bg.a = bg.a.max(0.9);
-    ui.g.circle(&ui.b, cx, cy, rr, bg);
-    ui.g.ring(&ui.b, cx, cy, rr, color(&sk.look.border), 1.5);
-    let acc = sk.look.accents.first().map(|a| color(a)).unwrap_or(ui.t.peri);
-    let acc2 = sk.look.accents.get(1).map(|a| color(a)).unwrap_or(ui.t.pink);
-    ui.g.circle(&ui.b, cx - rr * 0.28, cy + rr * 0.05, rr * 0.34, acc);
-    ui.g.fill_round(&ui.b, rect(cx + rr * 0.05, cy - rr * 0.12, cx + rr * 0.6, cy + rr * 0.06), rr * 0.08, color(&sk.look.text));
-    ui.g.fill_round(&ui.b, rect(cx + rr * 0.05, cy + rr * 0.16, cx + rr * 0.45, cy + rr * 0.3), rr * 0.07, acc2);
+    ui.g.stroke_round(&ui.b, r, rad, with_alpha(t.mauve, 0.55 + 0.45 * pk.max(hk)), 1.2);
+
+    // the pin, drawn upright around its centre, then turned 40° when unpinned
+    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0 + 0.5);
+    let ink = mix(with_alpha(t.ink, 0.72), t.ink, pk.max(hk));
+    let s = ui.g.scale;
+    let base = Matrix3x2::scale(s, s);
+    let angle = 40.0 * (1.0 - pk);
+    ui.g.set_transform(&(Matrix3x2::rotation_around(angle, Vector2 { x: cx, y: cy }) * base));
+    // head
+    ui.g.fill_round(&ui.b, rect(cx - 4.6, cy - 8.0, cx + 4.6, cy - 5.6), 1.2, ink);
+    // body
+    ui.g.fill_round(&ui.b, rect(cx - 2.9, cy - 6.4, cx + 2.9, cy + 0.6), 1.4, ink);
+    // collar
+    ui.g.fill_round(&ui.b, rect(cx - 6.2, cy + 0.2, cx + 6.2, cy + 2.6), 1.2, ink);
+    // needle
+    ui.g.line(&ui.b, cx, cy + 2.4, cx, cy + 8.2, ink, 1.6);
+    ui.g.set_transform(&base);
+    // a small shine on the head when pinned
+    if pk > 0.5 {
+        ui.g.circle(&ui.b, cx - 1.6, cy - 3.6, 0.9, with_alpha(t.surface, (pk - 0.5) * 1.4));
+    }
+}
+
+/// A skin shown as a tile with a tiny card drawn in that skin's own layout,
+/// colours and accent.
+pub fn skin_tile(ui: &mut Ui, sk: &crate::skins::Skin, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, selected: bool) {
+    let t = crate::ui::theme();
+    let key = format!("menu:skin:{}", sk.name);
+    let hk = ui.ease(&key, if ui.hot(&r) { 1.0 } else { 0.0 });
+    let lift = hk * 1.5;
+    let r = rect(r.left, r.top - lift, r.right, r.bottom - lift);
+    let look = &sk.look;
+
+    // tile
+    ui.g.fill_round(&ui.b, r, 11.0, mix(t.surface, t.lav, 0.35 + 0.4 * hk));
+    if selected {
+        ui.g.stroke_round(&ui.b, rect(r.left - 2.5, r.top - 2.5, r.right + 2.5, r.bottom + 2.5), 13.0, t.ink, 1.6);
+    }
+    ui.g.stroke_round(&ui.b, r, 11.0, if selected { with_alpha(t.mauve, 1.0) } else { t.line }, 1.0);
+
+    // the little card
+    let layout = look.layout.as_str();
+    let ch = 22.0;
+    let c = rect(r.left + 6.0, (r.top + r.bottom - ch) / 2.0 - if layout == "bubble" { 1.5 } else { 0.0 }, r.right - 6.0, (r.top + r.bottom + ch) / 2.0 - if layout == "bubble" { 1.5 } else { 0.0 });
+    let cr = match layout {
+        "pill" => ch / 2.0,
+        "minimal" => 3.0,
+        _ => (look.corner_radius * 0.35).clamp(3.0, 7.0),
+    };
+    let mut bg = color(&look.background);
+    bg.a = bg.a.max(0.92);
+    let border = color(&look.border);
+    let acc = look.accents.first().map(|a| color(a)).unwrap_or(t.peri);
+    let acc2 = look.accents.get(1).map(|a| color(a)).unwrap_or(t.pink);
+    if layout == "bubble" {
+        let tx = c.left + 7.0;
+        ui.g.triangle(&ui.b, [(tx, c.bottom - 1.0), (tx + 6.0, c.bottom - 1.0), (tx - 1.0, c.bottom + 4.5)], bg, Some((border, 1.0)));
+    }
+    ui.g.fill_round(&ui.b, c, cr, bg);
+    ui.g.stroke_round(&ui.b, c, cr, border, 1.0);
+    if layout == "bubble" {
+        // hide the tail's seam
+        let tx = c.left + 7.0;
+        ui.g.line(&ui.b, tx + 0.6, c.bottom - 1.0, tx + 5.4, c.bottom - 1.0, bg, 1.6);
+    }
+    let text = color(&look.text);
+    let muted = color(&look.muted);
+    let mut x = c.left + if layout == "pill" { 6.0 } else { 5.0 };
+    if layout == "minimal" {
+        ui.g.fill_round(&ui.b, rect(c.left + 2.0, c.top + 3.0, c.left + 4.5, c.bottom - 3.0), 1.2, acc);
+        x = c.left + 8.0;
+    } else {
+        ui.g.circle(&ui.b, x + 4.5, (c.top + c.bottom) / 2.0, 4.5, acc);
+        x += 12.0;
+    }
+    let w = (c.right - 5.0 - x).max(6.0);
+    let my = (c.top + c.bottom) / 2.0;
+    ui.g.fill_round(&ui.b, rect(x, my - 4.5, x + w * 0.62, my - 1.5), 1.5, text);
+    ui.g.fill_round(&ui.b, rect(x, my + 1.2, x + w * 0.92, my + 3.6), 1.2, with_alpha(muted, 0.85));
+    // a hint of the second accent, like the time bar
+    ui.g.fill_round(&ui.b, rect(c.left + cr.min(6.0) + 2.0, c.bottom - 2.6, c.left + (c.right - c.left) * 0.55, c.bottom - 1.4), 0.6, with_alpha(acc2, 0.9));
     let _ = UI_FONT;
 }
 
 impl App {
     pub fn open_menu(&mut self) {
         let s = self.gfx.scale;
-        let (w, h) = (((W + M * 2.0) * s).ceil() as i32, ((H + M * 2.0) * s).ceil() as i32);
+        self.skins = crate::skins::all();
+        self.menu_rows = skin_rows(self.skins.len());
+        let (w, h) = (((W + M * 2.0) * s).ceil() as i32, ((height(self.menu_rows) + M * 2.0) * s).ceil() as i32);
         let mut pt = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut pt);
@@ -161,7 +279,6 @@ impl App {
         y = y.clamp(wa.top, (wa.bottom - h).max(wa.top));
         let Some(panel) = Panel::new(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("Hush"), x, y, w, h) else { return };
         let hwnd = panel.hwnd;
-        self.skins = crate::skins::all();
         self.menu = Some(PanelState::new(panel));
         self.draw_menu();
         unsafe {

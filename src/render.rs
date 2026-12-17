@@ -236,7 +236,7 @@ impl Gfx {
         let Some(f) = f else { return };
         unsafe {
             b.SetColor(&self.f(c));
-            self.rt.DrawText(&wide(s), f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.rt.DrawText(&wide(s), f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
@@ -328,9 +328,9 @@ impl Gfx {
             return 0.0;
         }
         match self.layout(cfg) {
-            "pill" => self.px(28.0),
+            "pill" => self.px(30.0).round(),
             "minimal" => 0.0,
-            _ => self.px(34.0),
+            _ => self.px(36.0).round(),
         }
     }
 
@@ -423,12 +423,72 @@ impl Gfx {
         (r - size, t, r, t + size)
     }
 
+    /// Fills `r` (rounded by `radius`; half the size = a circle) with a
+    /// picture scaled to exactly fit, pixel for pixel.
+    pub fn picture(&self, icon: &Icon, r: D2D_RECT_F, radius: f32, opacity: f32) {
+        let d = (r.right - r.left).max(1.0);
+        let n = d.round().max(1.0) as u32;
+        let px = icon.sized(n);
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let Ok(bmp) = self.rt.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &props) else { return };
+            let bprops = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+            let k = d / n as f32;
+            let brush = D2D1_BRUSH_PROPERTIES { opacity: opacity * self.fade.get(), transform: Matrix3x2::scale(k, k) * Matrix3x2::translation(r.left, r.top) };
+            if let Ok(br) = self.rt.CreateBitmapBrush(&bmp, Some(&bprops), Some(&brush)) {
+                self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &br);
+            }
+        }
+    }
+
+    /// An app logo filling a d x d square: full-bleed tiles get rounded
+    /// corners; logos on a transparent background are drawn as they are, on a
+    /// soft tile only when they'd be hard to see on the card's colour.
+    fn app_logo(&self, b: &ID2D1SolidColorBrush, cfg: &Config, icon: &Icon, x: f32, y: f32, d: f32) {
+        if icon.opaque {
+            self.picture(icon, rect(x, y, x + d, y + d), d * 0.26, 1.0);
+            return;
+        }
+        let bg = color(&cfg.appearance.background);
+        let bl = luma(bg);
+        // only plain black/white/grey logos need help; colourful ones show on anything
+        if icon.chroma < 0.18 && (icon.luma - bl).abs() < 0.35 {
+            let tile = if icon.luma < 0.5 { rgba(1.0, 1.0, 1.0, 0.92) } else { rgba(0.13, 0.11, 0.16, 0.92) };
+            self.fill_round(b, rect(x, y, x + d, y + d), d * 0.26, tile);
+            let i = d * 0.17;
+            self.picture(icon, rect(x + i, y + i, x + d - i, y + d - i), 0.0, 1.0);
+        } else {
+            let i = d * 0.03;
+            self.picture(icon, rect(x + i, y + i, x + d - i, y + d - i), 0.0, 1.0);
+        }
+    }
+
     fn avatar_at(&self, b: &ID2D1SolidColorBrush, cfg: &Config, st: &DrawState, x: f32, y: f32, d: f32, accent: D2D1_COLOR_F, text: D2D1_COLOR_F) {
         let icon = if cfg.appearance.app_icons { st.notif.icon.as_deref() } else { None };
+        // the sender's own picture, round, with the app's logo as a small badge
+        if let Some(photo) = st.notif.photo.as_deref() {
+            self.picture(photo, rect(x, y, x + d, y + d), d / 2.0, 1.0);
+            self.ring(b, x + d / 2.0, y + d / 2.0, d / 2.0 - self.px(0.5), with_alpha(text, 0.10), self.px(1.0));
+            if let Some(icon) = icon {
+                let bd = (d * 0.46).round();
+                let (bx, by) = (x + d - bd * 0.78, y + d - bd * 0.78);
+                let mut ring = color(&cfg.appearance.background);
+                ring.a = 1.0;
+                self.circle(b, bx + bd / 2.0, by + bd / 2.0, bd / 2.0 + self.px(1.6), ring);
+                if icon.opaque {
+                    self.picture(icon, rect(bx, by, bx + bd, by + bd), bd / 2.0, 1.0);
+                } else {
+                    self.app_logo(b, cfg, icon, bx, by, bd);
+                }
+            }
+            return;
+        }
         if let Some(icon) = icon {
-            self.circle(b, x + d / 2.0, y + d / 2.0, d / 2.0, with_alpha(accent, 0.55));
-            let i = d * 0.16;
-            self.bitmap(icon, rect(x + i, y + i, x + d - i, y + d - i), 1.0);
+            self.app_logo(b, cfg, icon, x, y, d);
         } else {
             self.circle(b, x + d / 2.0, y + d / 2.0, d / 2.0, accent);
             let letter: String = st.notif.app.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().collect();
@@ -567,8 +627,8 @@ impl Gfx {
         let mut name_x = x;
         if layout == "minimal" && a.app_icons {
             if let Some(icon) = st.notif.icon.as_deref() {
-                let d = self.px(14.0);
-                self.bitmap(icon, rect(x, y + self.px(1.5), x + d, y + self.px(1.5) + d), 1.0);
+                let d = self.px(14.0).round();
+                self.app_logo(b, cfg, icon, x, y + self.px(1.5), d);
                 name_x += d + self.px(5.0);
             }
         }
