@@ -88,6 +88,8 @@ pub struct Behavior {
     pub ignore_apps: Vec<String>,
     pub hide_windows_banners: bool,
     pub windows_banner_titles: Vec<String>,
+    /// Stay quiet while Windows' Do not disturb / Focus is on.
+    pub follow_do_not_disturb: bool,
 }
 
 impl Default for Behavior {
@@ -104,6 +106,7 @@ impl Default for Behavior {
             ignore_apps: vec![],
             hide_windows_banners: true,
             windows_banner_titles: vec!["New notification".into()],
+            follow_do_not_disturb: true,
         }
     }
 }
@@ -236,15 +239,28 @@ pub fn exe_dir() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::var_os("APPDATA")
-            .map(|a| PathBuf::from(a).join("Hush"))
-            .unwrap_or_else(exe_dir);
+        // Store installs keep data in the app's own folder, which Explorer
+        // and Notepad can open directly.
+        if crate::packaged::is_packaged() {
+            if let Some(p) = windows::Storage::ApplicationData::Current()
+                .and_then(|d| d.LocalFolder())
+                .and_then(|f| f.Path())
+                .ok()
+            {
+                return PathBuf::from(p.to_string_lossy());
+            }
+        }
+        let dir = appdata_dir().unwrap_or_else(exe_dir);
         if std::fs::create_dir_all(&dir).is_err() {
             return exe_dir();
         }
         dir
     })
     .clone()
+}
+
+fn appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Hush"))
 }
 
 pub fn config_path() -> PathBuf {
@@ -259,7 +275,8 @@ pub fn skins_dir() -> PathBuf {
 /// AppData once, so upgrading keeps everyone's settings. The originals are
 /// left alone.
 fn migrate_from_exe_dir() {
-    let old = exe_dir();
+    // The Store version also picks up settings from the plain hush.exe.
+    let old = if crate::packaged::is_packaged() { appdata_dir().unwrap_or_else(exe_dir) } else { exe_dir() };
     let new = data_dir();
     if old == new {
         return;

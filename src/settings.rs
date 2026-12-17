@@ -474,6 +474,7 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     for (label, hint, f) in [
         ("Hide Windows' own banners", "Recommended, so only Hush's card shows", Flag::HideBanners),
         ("Start with Windows", "Run Hush when you sign in", Flag::Startup),
+        ("Follow Do not disturb", "Stay quiet while Windows' Do not disturb or Focus is on", Flag::FollowDnd),
         ("Show popups", "Turn off to pause Hush for a while", Flag::Enabled),
     ] {
         ui.toggle_row(label, hint, f, flag_get(app, f), x, y, w, 48.0);

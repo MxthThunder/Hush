@@ -63,6 +63,7 @@ pub enum Flag {
     Shadow,
     OpenOnClick,
     RemoveOnDismiss,
+    FollowDnd,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]

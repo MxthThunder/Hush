@@ -11,6 +11,9 @@ mod banner;
 mod config;
 mod listener;
 mod menu;
+mod packaged;
+mod quiet;
+mod reply;
 mod render;
 mod settings;
 mod skins;
@@ -303,10 +306,17 @@ fn exe_path() -> String {
 }
 
 pub fn startup_enabled() -> bool {
+    if packaged::is_packaged() {
+        return packaged::startup_enabled();
+    }
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"), RRF_RT_REG_SZ, None, None, None).is_ok() }
 }
 
 fn set_startup(on: bool) {
+    if packaged::is_packaged() {
+        packaged::set_startup(on);
+        return;
+    }
     unsafe {
         if on {
             let val: Vec<u16> = format!("\"{}\"", exe_path()).encode_utf16().chain(Some(0)).collect();
@@ -324,6 +334,12 @@ fn close_old_versions() {
     unsafe {
         if let Ok(old) = FindWindowW(w!("notipop.main"), None) {
             let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        if packaged::is_packaged() {
+            // Store installs can't edit the real startup list (their registry
+            // writes are kept private to the app), so only read the state.
+            packaged::refresh_startup();
+            return;
         }
         let had_old = RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("notipop"), RRF_RT_REG_SZ, None, None, None).is_ok();
         if had_old {
@@ -479,6 +495,7 @@ pub fn flag_get(app: &App, f: Flag) -> bool {
         Flag::Shadow => a.shadow,
         Flag::OpenOnClick => b.open_app_on_click,
         Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss,
+        Flag::FollowDnd => b.follow_do_not_disturb,
     }
 }
 
@@ -580,6 +597,11 @@ impl App {
 
     fn add(&mut self, notif: Notif, duration: f32, force: bool) {
         if !force && (self.paused || self.cfg.is_muted(&notif.app)) {
+            return;
+        }
+        // Windows' Do not disturb / Focus: the notification still goes to
+        // Notification Center, Hush just doesn't pop it up.
+        if !force && self.cfg.behavior.follow_do_not_disturb && quiet::active() {
             return;
         }
         let rule = self.cfg.rule(&notif.app).cloned();
@@ -1015,6 +1037,7 @@ impl App {
                     Flag::Shadow => a.shadow = !a.shadow,
                     Flag::OpenOnClick => b.open_app_on_click = !b.open_app_on_click,
                     Flag::RemoveOnDismiss => b.remove_from_windows_on_dismiss = !b.remove_from_windows_on_dismiss,
+                    Flag::FollowDnd => b.follow_do_not_disturb = !b.follow_do_not_disturb,
                 }
                 self.ensure_timer();
                 if let Some(m) = self.menu.as_mut() {
@@ -1317,7 +1340,10 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let aumid = c.notif.aumid.clone();
                 let open = !c.close_hover && app.cfg.behavior.open_app_on_click;
                 if button == 0 {
-                    // Reply: Notification Center keeps the notification with its Reply box
+                    // Reply: open Notification Center, then find this notification
+                    // there and put the cursor in its Reply box.
+                    let n = &app.cards[i].notif;
+                    reply::start(n.app.clone(), n.title.clone(), n.body.clone());
                     app.dismiss_keep(i);
                     return Some(("ms-actioncenter:".to_string(), None));
                 }

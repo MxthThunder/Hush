@@ -28,6 +28,8 @@ pub fn build(app: &App, ui: &mut Ui) {
     ui.text("Hush", ox + 70.0, oy + 18.0, 150.0, 24.0, 17.0, 700, t.ink, Align::Left);
     let sub = if app.paused {
         "Paused".to_string()
+    } else if app.cfg.behavior.follow_do_not_disturb && crate::quiet::active() {
+        "Do not disturb is on".to_string()
     } else if app.shown_today == 1 {
         "1 popup so far".to_string()
     } else {

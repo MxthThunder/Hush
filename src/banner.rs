@@ -13,6 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const OFF: i32 = -32000;
 
+/// The Notification Center window, as last seen by the hook.
+pub static NOTIFICATION_CENTER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+use std::sync::atomic::Ordering;
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
@@ -58,6 +62,13 @@ fn is_banner(hwnd: HWND, titles: &[String], logged: &mut HashSet<String>) -> boo
         return false;
     }
     let title = text(hwnd, false);
+    if title.eq_ignore_ascii_case("Notification Center") || title.eq_ignore_ascii_case("Action Center") {
+        // Remember it for Reply: normal window searches can't see this window.
+        let first = NOTIFICATION_CENTER.swap(hwnd.0 as isize, Ordering::Relaxed) != hwnd.0 as isize;
+        if first {
+            crate::reply::center_seen(hwnd.0 as isize);
+        }
+    }
     if logged.insert(title.clone()) {
         crate::log(&format!("ShellExperienceHost window seen: \"{title}\""));
     }
