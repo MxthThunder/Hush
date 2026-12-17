@@ -58,8 +58,8 @@ Click **More info > Run anyway**.
 - **Windows' own banner is pushed off-screen automatically**, so you only see
   Hush's card. The notification still goes into Notification Center (click the
   clock) as normal.
-- **Don't use Do not disturb.** With it on, Windows holds notifications back and
-  Hush doesn't get them either.
+- **Do not disturb:** while Windows' Do not disturb or a Focus session is on,
+  Hush stays quiet too. See [Do not disturb](#do-not-disturb) below.
 
 ## Using the cards
 
