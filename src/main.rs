@@ -111,11 +111,14 @@ pub fn force_foreground(hwnd: HWND) {
     }
 }
 const TIMER_ID: usize = 1;
+/// Settings are saved shortly after the last change instead of on every
+/// slider step.
+const SAVE_TIMER_ID: usize = 2;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn log(msg: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::exe_dir().join("hush.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::data_dir().join("hush.log")) {
         let _ = writeln!(f, "{msg}");
     }
 }
@@ -246,6 +249,7 @@ pub struct App {
     pub anims: HashMap<String, f32>,
     drag: Option<(Num, (f32, f32))>,
     pub shown_today: u32,
+    save_pending: bool,
 }
 
 thread_local! {
@@ -309,6 +313,25 @@ fn set_startup(on: bool) {
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"), REG_SZ.0, Some(val.as_ptr() as *const _), (val.len() * 2) as u32);
         } else {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("hush"));
+        }
+    }
+}
+
+/// Hush used to be called notipop. If an old notipop is still running (for
+/// example from its own "start with Windows" entry), it would show every
+/// notification a second time, so close it and move its startup entry over.
+fn close_old_versions() {
+    unsafe {
+        if let Ok(old) = FindWindowW(w!("notipop.main"), None) {
+            let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        let had_old = RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("notipop"), RRF_RT_REG_SZ, None, None, None).is_ok();
+        if had_old {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("notipop"));
+            set_startup(true);
+        } else if startup_enabled() {
+            // Keep the startup entry pointing at this copy of hush.exe.
+            set_startup(true);
         }
     }
 }
@@ -659,6 +682,48 @@ impl App {
         }
     }
 
+    /// Saves hush.toml half a second after the last change.
+    fn save_soon(&mut self) {
+        self.save_pending = true;
+        unsafe {
+            SetTimer(Some(self.main), SAVE_TIMER_ID, 500, None);
+        }
+    }
+
+    fn flush_save(&mut self) {
+        if self.save_pending {
+            self.save_pending = false;
+            config::save(&self.cfg);
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.main), SAVE_TIMER_ID);
+        }
+    }
+
+    /// Quits at once: hides everything first so nothing lingers on screen,
+    /// saves, removes the tray icon and hooks, then ends the process without
+    /// waiting on the background notification reader.
+    fn quit(&mut self) -> ! {
+        unsafe {
+            if let Some(m) = &self.menu {
+                let _ = ShowWindow(m.panel.hwnd, SW_HIDE);
+            }
+            if let Some(s) = &self.settings {
+                let _ = ShowWindow(s.ps.panel.hwnd, SW_HIDE);
+            }
+            for c in &self.cards {
+                let _ = ShowWindow(c.hwnd, SW_HIDE);
+            }
+            self.flush_save();
+            set_mouse_hook(false);
+            banner::set(false, &[]);
+            let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.main, uID: 1, ..Default::default() };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+            let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+        }
+        std::process::exit(0)
+    }
+
     pub fn ensure_timer(&mut self) {
         if !self.timer_on {
             unsafe {
@@ -873,7 +938,7 @@ impl App {
     /// Saves settings and updates everything that depends on them.
     fn after_change(&mut self, save: bool) {
         if save {
-            config::save(&self.cfg);
+            self.save_soon();
         }
         banner::set(self.cfg.behavior.hide_windows_banners, &self.cfg.behavior.windows_banner_titles);
         self.refresh_cards();
@@ -1108,10 +1173,7 @@ impl App {
                 self.cfg.known_apps = known;
                 replay = true;
             }
-            Act::Quit => unsafe {
-                let _ = DestroyWindow(self.main);
-                return;
-            },
+            Act::Quit => self.quit(),
             Act::Replay => {
                 replay = true;
                 save = false;
@@ -1498,6 +1560,16 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| a.tick());
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == SAVE_TIMER_ID => {
+            with_app(|a| a.flush_save());
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            // Windows is shutting down or signing out: keep the latest settings.
+            with_app(|a| a.flush_save());
+            LRESULT(0)
+        }
         WM_NEW_NOTIFICATION => {
             with_app(|a| {
                 let fresh: Vec<Notif> = a.rx.try_iter().collect();
@@ -1552,6 +1624,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_DESTROY => {
+            with_app(|a| a.flush_save());
             set_mouse_hook(false);
             with_app(|a| {
                 a.menu = None;
@@ -1650,9 +1723,18 @@ fn main() {
         // only load system DLLs from System32 (blocks DLL planting next to the exe)
         let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32);
         let _mutex = if shots.is_none() {
-            let m = CreateMutexW(None, true, w!("Local\\hush.single"));
+            close_old_versions();
+            let Ok(m) = CreateMutexW(None, true, w!("Local\\hush.single")) else { return };
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                return;
+                // Another Hush is running (maybe an older copy somewhere else).
+                // Ask it to quit and take over, so there's only ever one.
+                if let Ok(old) = FindWindowW(w!("hush.main"), None) {
+                    let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                let r = windows::Win32::System::Threading::WaitForSingleObject(m, 10000);
+                if r != WAIT_OBJECT_0 && r != WAIT_ABANDONED {
+                    return;
+                }
             }
             Some(m)
         } else {
@@ -1734,6 +1816,7 @@ fn main() {
                 anims: HashMap::new(),
                 drag: None,
                 shown_today: 0,
+                save_pending: false,
             })
         });
 
@@ -1761,5 +1844,7 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Don't wait for the background reader thread on the way out.
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
     }
 }

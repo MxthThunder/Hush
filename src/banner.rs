@@ -19,6 +19,7 @@ thread_local! {
 
 #[derive(Default)]
 struct State {
+    on: bool,
     titles: Vec<String>,
     hooks: Vec<HWINEVENTHOOK>,
     logged: HashSet<String>,
@@ -93,6 +94,12 @@ unsafe extern "system" fn on_event(
 pub fn set(on: bool, titles: &[String]) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
+        // Called after every settings change: only re-hook when something
+        // that matters here actually changed.
+        if s.on == on && s.titles == titles && on != s.hooks.is_empty() {
+            return;
+        }
+        s.on = on;
         for h in s.hooks.drain(..) {
             unsafe {
                 let _ = UnhookWinEvent(h);

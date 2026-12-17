@@ -1,5 +1,5 @@
 //! Skins: ready-made looks for the cards. Built-in skins live here; your own
-//! are `.toml` files in the `skins` folder next to hush.exe, each holding an
+//! are `.toml` files in %APPDATA%\Hush\skins, each holding an
 //! `[appearance]` section (Settings > Skins > "Save current look" makes one).
 
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ pub fn save_new(look: &Appearance) -> Option<String> {
     let name = (1..1000).map(|i| format!("My skin {i}")).find(|n| !taken.contains(&n.to_ascii_lowercase()))?;
     let file = SkinFile { name: name.clone(), appearance: look.clone() };
     let text = toml::to_string_pretty(&file).ok()?;
-    let header = "# Hush skin. Put this file in the \"skins\" folder next to hush.exe to use it.\n\n";
+    let header = "# Hush skin. Put this file in %APPDATA%\\Hush\\skins to use it.\n\n";
     std::fs::write(dir.join(format!("{}.toml", slug(&name))), format!("{header}{text}")).ok()?;
     Some(name)
 }

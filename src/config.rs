@@ -1,4 +1,4 @@
-//! Settings in `hush.toml` next to the .exe. The settings window writes this
+//! Settings in `%APPDATA%\Hush\hush.toml`. The settings window writes this
 //! file for you, so you rarely need to edit it by hand.
 
 use serde::{Deserialize, Serialize};
@@ -232,12 +232,57 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Where Hush keeps its data: %APPDATA%\Hush (falls back to the exe's folder).
+pub fn data_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join("Hush"))
+            .unwrap_or_else(exe_dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return exe_dir();
+        }
+        dir
+    })
+    .clone()
+}
+
 pub fn config_path() -> PathBuf {
-    exe_dir().join("hush.toml")
+    data_dir().join("hush.toml")
 }
 
 pub fn skins_dir() -> PathBuf {
-    exe_dir().join("skins")
+    data_dir().join("skins")
+}
+
+/// Older versions kept hush.toml and skins\ next to hush.exe. Copy them into
+/// AppData once, so upgrading keeps everyone's settings. The originals are
+/// left alone.
+fn migrate_from_exe_dir() {
+    let old = exe_dir();
+    let new = data_dir();
+    if old == new {
+        return;
+    }
+    let old_cfg = old.join("hush.toml");
+    if !config_path().exists() && old_cfg.exists() {
+        let _ = std::fs::copy(&old_cfg, config_path());
+    }
+    if let Ok(entries) = std::fs::read_dir(old.join("skins")) {
+        let dest = skins_dir();
+        let _ = std::fs::create_dir_all(&dest);
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")) {
+                if let Some(name) = p.file_name() {
+                    let target = dest.join(name);
+                    if !target.exists() {
+                        let _ = std::fs::copy(&p, target);
+                    }
+                }
+            }
+        }
+    }
 }
 
 const HEADER: &str = "# Hush settings. Click the tray icon > Customise to change these with\n\
@@ -247,13 +292,19 @@ const HEADER: &str = "# Hush settings. Click the tray icon > Customise to change
 pub fn save(cfg: &Config) {
     match toml::to_string_pretty(cfg) {
         Ok(text) => {
-            let _ = std::fs::write(config_path(), format!("{HEADER}{text}"));
+            // Write to a temp file and swap it in, so the settings file is
+            // never left half-written.
+            let path = config_path();
+            let tmp = path.with_extension("toml.tmp");
+            if std::fs::write(&tmp, format!("{HEADER}{text}")).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
         Err(e) => crate::log(&format!("could not save settings: {e}")),
     }
 }
 
-/// First run: drop the example skin next to the exe so a lone hush.exe is
+/// First run: add the example skin to the skins folder so a lone hush.exe is
 /// all anyone needs to download.
 fn write_example_skin() {
     let dir = skins_dir();
@@ -267,6 +318,7 @@ fn write_example_skin() {
 /// Loads the config, writing the default file first if it doesn't exist.
 /// Returns the config plus an error message if the file couldn't be parsed.
 pub fn load() -> (Config, Option<String>) {
+    migrate_from_exe_dir();
     let path = config_path();
     if !path.exists() {
         save(&Config::default());
