@@ -744,7 +744,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
     let friend = load("gif-photo.jpg", false);
     let mut gn = sample_notif(Some("Messages"));
     gn.id = 7;
-    gn.title = "Priya".into();
+    gn.title = "Lianna".into();
     gn.body = "Are you coming tonight? 🎉 We're meeting at 7 near the main gate, then food after!".into();
     gn.icon = chat;
     gn.photo = friend;
