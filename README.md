@@ -98,21 +98,24 @@ Click **More info > Run anyway**.
 
 | Keys | What happens |
 |---|---|
-| **Ctrl+Alt+X** | Close every card (they stay in Notification Center) |
-| **Ctrl+Alt+R** | Start typing a reply to the newest chat card |
-| **Ctrl+Alt+Q** | Pause or resume popups |
+| **Ctrl+Shift+Alt+X** | Close every card (they stay in Notification Center) |
+| **Ctrl+Shift+Alt+R** | Start typing a reply to the newest chat card |
+| **Ctrl+Shift+Alt+Q** | Pause or resume popups |
 
 Change them under `[shortcuts]` in `hush.toml` (for example
 `quiet = "Win+Shift+H"`), leave one empty to turn it off, or switch them all off
 in Customise > Behaviour. If another app already uses a combination, Hush tells
-you once.
+you once. (Before 0.3.7 these were Ctrl+Alt+X/R/Q, which is the same as AltGr
+on many keyboards and could block typing characters like "@"; Hush moves
+anyone still on those over automatically.)
 
 ### One-time codes
 
 When a message has a verification code ("704215 is your OTP"), the card's first
 button becomes **Copy 704215**. Click it and the code is on your clipboard,
 ready to paste, and the card closes. The code is kept out of Windows'
-clipboard history (Win+V) and cloud clipboard. Amounts, phone numbers, dates
+clipboard history (Win+V) and cloud clipboard, and Hush clears it from the
+clipboard after a minute if it's still there. Amounts, phone numbers, dates
 and years are ignored. Turn it off in Customise > Behaviour.
 
 <p align="center">

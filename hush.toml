@@ -58,6 +58,6 @@ check_updates = true
 # Global keyboard shortcuts. Leave one empty ("") to turn just that one off.
 [shortcuts]
 enabled = true
-dismiss_all = "Ctrl+Alt+X"
-reply_latest = "Ctrl+Alt+R"
-quiet = "Ctrl+Alt+Q"
+dismiss_all = "Ctrl+Shift+Alt+X"
+reply_latest = "Ctrl+Shift+Alt+R"
+quiet = "Ctrl+Shift+Alt+Q"

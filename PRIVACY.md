@@ -1,6 +1,6 @@
 # Hush privacy policy
 
-_Last updated: 17 December 2026 (version 0.3.6)_
+_Last updated: 21 December 2026 (version 0.3.7)_
 
 Hush is a small Windows app that shows your notifications as custom popups.
 
@@ -16,7 +16,10 @@ official notification-access feature. You can turn this off at any time in
 Some notifications come with a picture of the person who sent them. To show
 it, Hush looks up that notification in Windows' own notification list on your
 PC (read-only) and loads the picture the app chose. This is the
-**Sender photos** setting, on by default, and it stays on your PC.
+**Sender photos** setting, on by default, and it stays on your PC. Only
+pictures on this PC's own drives are loaded; a picture an app points at on a
+network share is ignored, so a notification can't make your PC connect to
+someone else's server.
 
 Some apps (like WhatsApp) only give a web link to the picture. Hush downloads
 those only if you turn on **Download sender photos** in Customise > Look. It's
@@ -28,7 +31,8 @@ and keeps it in memory only. It sends no data of its own with the request.
 
 If a notification contains a one-time code, the card offers a Copy button. The
 code is only put on your clipboard when you click it, and Hush marks it so
-Windows keeps it out of clipboard history and the cloud clipboard.
+Windows keeps it out of clipboard history and the cloud clipboard. If the code
+is still on the clipboard a minute later, Hush clears it.
 
 ## What Hush stores
 
@@ -36,7 +40,7 @@ Windows keeps it out of clipboard history and the cloud clipboard.
   (unless you create the optional `debug-reply` file to troubleshoot Reply).
 - Your Hush settings (look, position, per-app rules) and the names of apps that
   have sent notifications are saved on your PC in Hush's own data folder.
-- An error log (`hush.log`) may be written in the same folder. It never contains
+- An error log (`hush.log`, kept under 1 MB) may be written in the same folder. It never contains
   notification text.
 
 ## What Hush sends
