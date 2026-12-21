@@ -397,7 +397,7 @@ pub fn sample_notif(app: Option<&str>) -> Notif {
         id: 0,
         app: app.unwrap_or("Hush").into(),
         aumid: String::new(),
-        title: "Freddy sent you a message".into(),
+        title: "Lianna sent you a message".into(),
         body: "This is a live preview. Every change you make shows up here straight away.".into(),
         icon: None,
         photo: None,

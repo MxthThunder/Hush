@@ -775,7 +775,7 @@ pub fn screenshots(app: &mut App, dir: &str) {
     // hovered (expanded) cards with Reply / Open buttons
     let mut long = sample_notif(Some("WhatsApp"));
     long.id = 1;
-    long.title = "Freddy".into();
+    long.title = "Lianna".into();
     long.body = "Hey, are you coming tomorrow? We're meeting at 6 near the main gate, then going for food after the session. Bring the charger too!".into();
     for (i, idx) in [0usize, 2, 0, 2].iter().enumerate() {
         if let Some(sk) = skins.get(*idx) {
