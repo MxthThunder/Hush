@@ -132,8 +132,8 @@ Windows only lets its own panels use an app's Reply box, so Hush sends through
 it behind the scenes: it opens Notification Center off-screen, puts your text
 in that notification's Reply box and presses its Send button, using Windows'
 accessibility interface (the one screen readers use). Then your previous window
-gets focus back. If anything goes wrong, Notification Center appears with your
-text already typed in, so nothing is lost.
+gets focus back. If it can't send, the card says "Not sent" and keeps your
+text, so nothing is lost: press Enter to try again.
 
 ### App icons and sender photos
 
