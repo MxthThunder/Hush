@@ -112,15 +112,16 @@ def demo_gif(D, out):
     for i, x in enumerate(range(W // 2 - 90, W // 2 + 100, 38)):
         td.rounded_rectangle((x, H - 27, x + 20, H - 7), 5, fill=cols[i % 5])
     td.text((W - 58, H - 26), "7:02", fill=(60, 50, 70), font=font(False, 14))
-    BOTTOM = H - 38
-    place = lambda img: (W - img.width - 8, BOTTOM - img.height)
+    # cards arrive at the top centre of the screen (position "top-center")
+    TOP = 6
+    place = lambda img: ((W - img.width) // 2, TOP)
 
     def cursor(fr, x, y, down=False):
         s = 0.85 if down else 1.0
         pts = [(x + px * s * 1.15, y + py * s * 1.15) for px, py in [(0, 0), (0, 17), (4.5, 13), (7.5, 20), (10, 19), (7, 12.5), (12.5, 12.5)]]
         ImageDraw.Draw(fr).polygon(pts, fill=(255, 255, 255), outline=(30, 25, 35))
 
-    def scene(c=None, alpha=1.0, dx=0, cur=None, down=False):
+    def scene(c=None, alpha=1.0, dy=0, cur=None, down=False):
         fr = bg.copy()
         if c is not None:
             img = c
@@ -128,7 +129,12 @@ def demo_gif(D, out):
                 img = c.copy()
                 img.putalpha(c.getchannel("A").point(lambda v: int(v * alpha)))
             x, y = place(c)
-            fr.alpha_composite(img, (int(x + dx), y))
+            y = int(y + dy)
+            if y < 0:
+                # sliding in from above the screen: only the visible part
+                img = img.crop((0, -y, img.width, img.height))
+                y = 0
+            fr.alpha_composite(img, (int(x), y))
         if cur:
             cursor(fr, *cur, down=down)
         return fr
@@ -139,9 +145,9 @@ def demo_gif(D, out):
     add(scene(), 500)
     for i in range(1, 11):
         t = ease(i / 10)
-        add(scene(card, alpha=min(1, t * 1.4), dx=(1 - t) * card.width * 0.9), 33)
+        add(scene(card, alpha=min(1, t * 1.4), dy=-(1 - t) * card.height * 0.9), 33)
     add(scene(card), 700)
-    cx0, cy0 = 200, 330
+    cx0, cy0 = W // 2 - 140, H - 120
     cx1, cy1 = place(card)[0] + 300, place(card)[1] + 70
     for i in range(1, 11):
         t = ease(i / 10)
@@ -165,7 +171,7 @@ def demo_gif(D, out):
     add(scene(sent, cur=(rx, ry)), 1100)
     for i in range(1, 8):
         t = i / 7
-        add(scene(sent, alpha=1 - t, dx=t * 40), 33)
+        add(scene(sent, alpha=1 - t, dy=-t * 30), 33)
     add(scene(), 600)
     sample = Image.new("RGB", (W, H * 4))
     for i, j in enumerate([12, 30, 40, len(frames) - 10]):
