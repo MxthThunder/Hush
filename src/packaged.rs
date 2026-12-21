@@ -23,12 +23,16 @@ fn task() -> Option<StartupTask> {
     StartupTask::GetAsync(TASK_ID).ok()?.join().ok()
 }
 
-/// Reads the startup state once; call at launch.
+/// Reads the startup state once; call at launch. Runs in the background so
+/// the UI thread never waits on it.
 pub fn refresh_startup() {
-    let on = task()
-        .and_then(|t| t.State().ok())
-        .is_some_and(|s| s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy);
-    STARTUP_ON.store(on, Ordering::Relaxed);
+    std::thread::spawn(|| {
+        let _com = crate::ComGuard::mta();
+        let on = task()
+            .and_then(|t| t.State().ok())
+            .is_some_and(|s| s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy);
+        STARTUP_ON.store(on, Ordering::Relaxed);
+    });
 }
 
 pub fn startup_enabled() -> bool {
@@ -39,6 +43,7 @@ pub fn startup_enabled() -> bool {
 pub fn set_startup(on: bool) {
     STARTUP_ON.store(on, Ordering::Relaxed);
     std::thread::spawn(move || {
+        let _com = crate::ComGuard::mta();
         let Some(t) = task() else { return };
         if on {
             let state = t.RequestEnableAsync().ok().and_then(|op| op.join().ok());

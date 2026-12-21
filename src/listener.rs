@@ -12,7 +12,6 @@ use windows::Storage::Streams::{Buffer, DataReader};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_NEW_NOTIFICATION: u32 = 0x8000 + 2; // WM_APP + 2
@@ -43,7 +42,9 @@ pub struct Icon {
 }
 
 impl Icon {
-    pub fn new(w: u32, h: u32, px: Vec<u8>) -> Self {
+    pub fn new(w: u32, h: u32, mut px: Vec<u8>) -> Self {
+        // every caller passes w*h*4 bytes; make sure, since reads index into it
+        px.resize((w as usize) * (h as usize) * 4, 0);
         let a = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
         let opaque = w > 2 && h > 2 && [a(1, 1), a(w - 2, 1), a(1, h - 2), a(w - 2, h - 2)].iter().all(|&v| v > 200);
         let (mut sum, mut csum, mut wt) = (0f32, 0f32, 0f32);
@@ -65,7 +66,8 @@ impl Icon {
 
     /// An app logo with its empty margin cut off, centred on a square canvas,
     /// so the logo itself fills the space it's drawn in.
-    pub fn trimmed(w: u32, h: u32, px: Vec<u8>) -> Self {
+    pub fn trimmed(w: u32, h: u32, mut px: Vec<u8>) -> Self {
+        px.resize((w as usize) * (h as usize) * 4, 0);
         let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
         for y in 0..h {
             for x in 0..w {
@@ -175,6 +177,47 @@ fn load_logo(info: &windows::ApplicationModel::AppInfo) -> windows::core::Result
     Ok(Icon::trimmed(w, h, px))
 }
 
+/// Longest title / message text kept from a notification. Cards show a few
+/// lines; anything longer only costs time to lay out on every frame.
+const MAX_TITLE: usize = 256;
+const MAX_BODY: usize = 4000;
+
+/// Notification text made safe to draw: no control characters (except new
+/// lines and tabs) and no bidirectional overrides/isolates, which can make
+/// text display in a different order than it really is ("txt.exe" looking
+/// like "exe.txt"); cut to `max` characters.
+pub fn clean(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .filter(|&c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'))
+        .map(|c| if c.is_control() && c != '\n' && c != '\t' { ' ' } else { c })
+        .take(max + 1)
+        .collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max.saturating_sub(1)).collect::<String>() + "…";
+    }
+    out
+}
+
+/// Windows' clock as 100-ns ticks since 1601, the same scale notifications
+/// use for when they arrived.
+fn now_ticks() -> i64 {
+    let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64
+}
+
+/// Notifications older than this aren't popped up (they're still in
+/// Notification Center). This covers waking from sleep and the reader
+/// catching up after a pause, which would otherwise show a burst of old cards.
+const STALE_SECS: i64 = 120;
+
+fn is_stale(n: &UserNotification) -> bool {
+    match n.CreationTime() {
+        Ok(t) if t.universal_time > 0 => now_ticks() - t.universal_time > STALE_SECS * 10_000_000,
+        _ => false,
+    }
+}
+
 fn read(n: &UserNotification, icons: &mut HashMap<String, Option<Arc<Icon>>>) -> windows::core::Result<Notif> {
     let id = n.Id()?;
     let mut icon = None;
@@ -220,14 +263,41 @@ fn read(n: &UserNotification, icons: &mut HashMap<String, Option<Arc<Icon>>>) ->
     }
     let title = if lines.is_empty() { app.clone() } else { lines.remove(0) };
     let body = lines.join("\n");
+    let (title, body) = (clean(&title, MAX_TITLE), clean(&body, MAX_BODY));
     Ok(Notif { id, app, aumid, title, body, icon, photo: None })
+}
+
+/// Sender photos to download, handled one at a time by a single worker
+/// thread. When many arrive at once the extras are skipped (the card just
+/// keeps the app icon), so a burst of notifications can't start a burst of
+/// threads and downloads.
+fn queue_download(nid: u32, url: String, ui_hwnd: isize) {
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::OnceLock;
+    static QUEUE: OnceLock<SyncSender<(u32, String)>> = OnceLock::new();
+    let tx = QUEUE.get_or_init(|| {
+        let (tx, rx) = sync_channel::<(u32, String)>(8);
+        std::thread::spawn(move || {
+            let _com = crate::ComGuard::mta();
+            for (nid, url) in rx {
+                if let Some(p) = crate::photo::download(&url) {
+                    if let Ok(mut q) = PHOTOS.lock() {
+                        q.push((nid, p));
+                    }
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(ui_hwnd as _)), WM_PHOTO, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.try_send((nid, url));
 }
 
 /// Runs forever. `ui_hwnd` is the hidden main window (as isize so it is Send).
 pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = crate::ComGuard::mta();
     let listener = match UserNotificationListener::Current() {
         Ok(l) => l,
         Err(e) => {
@@ -237,14 +307,15 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
     };
 
     // Wait until the user has allowed access (the UI thread asks for it).
-    loop {
+    let wait_for_access = || loop {
         if let Ok(s) = listener.GetAccessStatus() {
             if s == UserNotificationListenerAccessStatus::Allowed {
                 break;
             }
         }
         std::thread::sleep(Duration::from_secs(2));
-    }
+    };
+    wait_for_access();
 
     let fetch = || -> windows::core::Result<Vec<UserNotification>> {
         let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
@@ -262,7 +333,20 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
         let list = match fetch() {
             Ok(l) => l,
             Err(e) => {
-                crate::log(&format!("read failed: {e}"));
+                let status = listener.GetAccessStatus().unwrap_or(UserNotificationListenerAccessStatus::Denied);
+                if status != UserNotificationListenerAccessStatus::Allowed {
+                    // Access was turned off: say so once, then wait quietly
+                    // until it's back instead of failing every poll.
+                    crate::log("notification access was turned off; waiting for it to come back");
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(ui_hwnd as _)), crate::WM_ACCESS, WPARAM(status.0 as usize), LPARAM(0));
+                    }
+                    wait_for_access();
+                    // what's there now was already there when access came back
+                    seen = fetch().map(|v| v.iter().filter_map(|n| n.Id().ok()).collect()).unwrap_or_default();
+                    continue;
+                }
+                crate::log_every_minute("read", &format!("read failed: {e}"));
                 continue;
             }
         };
@@ -271,25 +355,12 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
         for n in &list {
             let Ok(id) = n.Id() else { continue };
             current.insert(id);
-            if !seen.contains(&id) {
+            if !seen.contains(&id) && !is_stale(n) {
                 if let Ok(mut notif) = read(n, &mut icons) {
                     match crate::photo::find(notif.id, &notif.aumid, &notif.title) {
                         crate::photo::Found::Ready(p) => notif.photo = Some(p),
-                        crate::photo::Found::Remote(url) => {
-                            // download in the background; the card gets the picture when it arrives
-                            let nid = notif.id;
-                            std::thread::spawn(move || {
-                                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                                if let Some(p) = crate::photo::download(&url) {
-                                    if let Ok(mut q) = PHOTOS.lock() {
-                                        q.push((nid, p));
-                                    }
-                                    unsafe {
-                                        let _ = PostMessageW(Some(HWND(ui_hwnd as _)), WM_PHOTO, WPARAM(0), LPARAM(0));
-                                    }
-                                }
-                            });
-                        }
+                        // downloaded in the background; the card gets the picture when it arrives
+                        crate::photo::Found::Remote(url) => queue_download(notif.id, url, ui_hwnd),
                         crate::photo::Found::None => {}
                     }
                     if tx.send(notif).is_err() {
@@ -312,5 +383,19 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
 pub fn remove(id: u32) {
     if let Ok(l) = UserNotificationListener::Current() {
         let _ = l.RemoveNotification(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+
+    #[test]
+    fn text_is_cleaned_and_capped() {
+        assert_eq!(clean("hi\u{202E}gpj.exe", 100), "higpj.exe");
+        assert_eq!(clean("a\u{0007}b\nc", 100), "a b\nc");
+        assert_eq!(clean("abcdef", 4), "abc…");
+        assert_eq!(clean("abcd", 4), "abcd");
+        assert_eq!(clean(&"é".repeat(5000), 4000).chars().count(), 4000);
     }
 }

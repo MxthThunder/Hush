@@ -20,6 +20,28 @@ pub static NOTIFICATION_CENTER: std::sync::atomic::AtomicIsize = std::sync::atom
 pub static SILENT_CENTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use std::sync::atomic::Ordering;
 
+/// Windows' banners Hush moved off-screen, with where they were, so they can
+/// be put back when Hush stops (or crashes). Shared with the panic hook,
+/// which may run on another thread.
+static MOVED: std::sync::Mutex<Vec<(isize, i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Moves every banner Hush hid back to where it was, if it's still hidden.
+pub fn restore() {
+    let Ok(mut moved) = MOVED.lock() else { return };
+    for (h, x, y) in moved.drain(..) {
+        let hwnd = HWND(h as *mut _);
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() && r.left <= OFF / 2 {
+                let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    }
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
@@ -99,8 +121,16 @@ unsafe extern "system" fn on_event(
             return;
         }
         let mut r = RECT::default();
-        let _ = GetWindowRect(hwnd, &mut r);
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
         if r.left > OFF / 2 {
+            if banner {
+                if let Ok(mut moved) = MOVED.lock() {
+                    moved.retain(|m| m.0 != hwnd.0 as isize);
+                    moved.push((hwnd.0 as isize, r.left, r.top));
+                }
+            }
             let _ = SetWindowPos(hwnd, None, OFF, OFF, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     });
@@ -123,6 +153,7 @@ pub fn set(on: bool, titles: &[String]) {
         }
         s.titles = titles.to_vec();
         if !on {
+            restore();
             return;
         }
         let events = [EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE];

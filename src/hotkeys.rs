@@ -13,7 +13,7 @@ pub const DISMISS_ALL: i32 = 1;
 pub const REPLY_LATEST: i32 = 2;
 pub const QUIET: i32 = 3;
 
-/// "Ctrl+Alt+X" -> (modifiers, virtual key). Needs at least one modifier.
+/// "Ctrl+Shift+Alt+X" -> (modifiers, virtual key). Needs at least one modifier.
 pub fn parse(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut mods = HOT_KEY_MODIFIERS(0);
     let mut key = None;
@@ -104,4 +104,20 @@ pub fn apply(main: HWND, s: &Shortcuts) -> Vec<String> {
         crate::log(&format!("shortcuts not available: {failed:?}"));
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN};
+
+    #[test]
+    fn parses_shortcuts() {
+        assert_eq!(parse("Ctrl+Shift+Alt+X"), Some((MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_NOREPEAT, 'X' as u32)));
+        assert_eq!(parse("win + shift + f9"), Some((MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 0x78)));
+        assert_eq!(parse("X"), None); // needs a modifier
+        assert_eq!(parse("Ctrl+"), None);
+        assert_eq!(parse("Ctrl+A+B"), None);
+        assert_eq!(parse("Ctrl+Nope"), None);
+    }
 }

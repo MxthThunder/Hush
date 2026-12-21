@@ -125,7 +125,7 @@ impl Default for Behavior {
     }
 }
 
-/// Global keyboard shortcuts, written like "Ctrl+Alt+X". Leave one empty to
+/// Global keyboard shortcuts, written like "Ctrl+Shift+Alt+X". Leave one empty to
 /// turn just that one off.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -141,7 +141,9 @@ pub struct Shortcuts {
 
 impl Default for Shortcuts {
     fn default() -> Self {
-        Self { enabled: true, dismiss_all: "Ctrl+Alt+X".into(), reply_latest: "Ctrl+Alt+R".into(), quiet: "Ctrl+Alt+Q".into() }
+        // Not plain Ctrl+Alt: that's AltGr on many keyboards (AltGr+Q types
+        // "@" on a German one), and a shortcut would swallow those characters.
+        Self { enabled: true, dismiss_all: "Ctrl+Shift+Alt+X".into(), reply_latest: "Ctrl+Shift+Alt+R".into(), quiet: "Ctrl+Shift+Alt+Q".into() }
     }
 }
 
@@ -196,7 +198,66 @@ impl Default for Config {
     }
 }
 
+/// A number from a settings or skin file, kept within `lo..=hi`; anything
+/// that isn't a real number (nan, inf) becomes `default`.
+fn num(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        default
+    }
+}
+
+impl Appearance {
+    /// Keeps every value in a usable range. Skins are shared between people,
+    /// so a file can hold anything (huge sizes, nan, negative widths).
+    pub fn sanitize(&mut self) {
+        let d = Appearance::default();
+        self.width = num(self.width, 220.0, 600.0, d.width);
+        self.corner_radius = num(self.corner_radius, 0.0, 40.0, d.corner_radius);
+        self.title_size = num(self.title_size, 8.0, 32.0, d.title_size);
+        self.body_size = num(self.body_size, 8.0, 28.0, d.body_size);
+        self.body_lines = self.body_lines.min(10);
+        self.accents.truncate(32);
+        if self.accents.is_empty() {
+            self.accents = d.accents;
+        }
+        if self.font.trim().is_empty() || self.font.len() > 100 {
+            self.font = d.font;
+        }
+    }
+}
+
 impl Config {
+    /// Keeps every value in a usable range (see `Appearance::sanitize`).
+    pub fn sanitize(&mut self) {
+        self.appearance.sanitize();
+        let d = Behavior::default();
+        let b = &mut self.behavior;
+        b.margin = num(b.margin, 0.0, 200.0, d.margin);
+        b.gap = num(b.gap, 0.0, 100.0, d.gap);
+        b.duration_secs = num(b.duration_secs, 0.0, 3600.0, d.duration_secs);
+        b.max_visible = b.max_visible.clamp(1, 20);
+        b.poll_ms = b.poll_ms.clamp(150, 10_000);
+        self.effects.speed = num(self.effects.speed, 0.3, 3.0, 1.0);
+        for r in &mut self.rules {
+            r.duration_secs = r.duration_secs.map(|v| num(v, 0.0, 3600.0, 5.0));
+        }
+        // Earlier versions used plain Ctrl+Alt shortcuts, which clash with
+        // AltGr on many keyboards. Move anyone still on those defaults over.
+        let sc = &mut self.shortcuts;
+        let new = Shortcuts::default();
+        for (cur, old, newer) in [
+            (&mut sc.dismiss_all, "Ctrl+Alt+X", new.dismiss_all),
+            (&mut sc.reply_latest, "Ctrl+Alt+R", new.reply_latest),
+            (&mut sc.quiet, "Ctrl+Alt+Q", new.quiet),
+        ] {
+            if cur.eq_ignore_ascii_case(old) {
+                *cur = newer;
+            }
+        }
+    }
+
     pub fn rule(&self, app: &str) -> Option<&Rule> {
         self.rules.iter().find(|r| r.app.eq_ignore_ascii_case(app))
     }
@@ -345,7 +406,15 @@ const HEADER: &str = "# Hush settings. Click the tray icon > Customise to change
 # a live preview. You can also edit this file and pick \"Reload settings\".\n\
 # Colours are \"#rrggbb\" or \"#rrggbbaa\" (aa = opacity).\n\n";
 
+/// Set when hush.toml exists but couldn't be read (locked, permissions):
+/// saving would replace it with defaults, so nothing is saved until it can
+/// be read again.
+static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn save(cfg: &Config) {
+    if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     match toml::to_string_pretty(cfg) {
         Ok(text) => {
             // Write to a temp file and swap it in, so the settings file is
@@ -380,15 +449,35 @@ pub fn load() -> (Config, Option<String>) {
         save(&Config::default());
         write_example_skin();
     }
+    // Someone who already has a settings file has seen the welcome card.
+    let existing = || Config { welcome_done: true, ..Config::default() };
     match std::fs::read_to_string(&path) {
-        Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(mut cfg) => {
-                cfg.tidy_rules();
-                (cfg, None)
+        Ok(text) => {
+            SAVE_BLOCKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            match toml::from_str::<Config>(&text) {
+                Ok(mut cfg) => {
+                    cfg.sanitize();
+                    cfg.tidy_rules();
+                    (cfg, None)
+                }
+                Err(e) => {
+                    // Keep the user's file: the next save would otherwise
+                    // replace it with the defaults Hush falls back to now.
+                    let backup = path.with_extension("toml.bak");
+                    let kept = std::fs::write(&backup, &text).is_ok();
+                    let mut msg = format!("hush.toml: {e}");
+                    if kept {
+                        msg.push_str("\nYour file was kept as hush.toml.bak.");
+                    }
+                    (existing(), Some(msg))
+                }
             }
-            Err(e) => (Config::default(), Some(format!("hush.toml: {e}"))),
-        },
-        Err(_) => (Config::default(), None),
+        }
+        Err(e) => {
+            SAVE_BLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::log(&format!("couldn't read hush.toml ({e}); not saving until it can be read"));
+            (existing(), Some("Hush couldn't read hush.toml, so it's using the default look for now. Your file wasn't changed.".into()))
+        }
     }
 }
 
@@ -413,4 +502,34 @@ pub fn with_opacity(s: &str, a: f32) -> String {
 /// Same colour without opacity, for comparing swatches.
 pub fn rgb_of(s: &str) -> String {
     s.trim().trim_start_matches('#').get(0..6).unwrap_or("").to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_numbers_are_fixed() {
+        let text = "[appearance]\nwidth = nan\ntitle_size = 1e30\nbody_size = -inf\ncorner_radius = -4.0\nbody_lines = 99999\n[behavior]\nmax_visible = 0\npoll_ms = 1\nduration_secs = inf\n[effects]\nspeed = nan\n";
+        let mut cfg: Config = toml::from_str(text).unwrap();
+        cfg.sanitize();
+        let d = Config::default();
+        assert_eq!(cfg.appearance.width, d.appearance.width);
+        assert_eq!(cfg.appearance.title_size, 32.0);
+        assert_eq!(cfg.appearance.body_size, d.appearance.body_size);
+        assert_eq!(cfg.appearance.corner_radius, 0.0);
+        assert_eq!(cfg.appearance.body_lines, 10);
+        assert_eq!(cfg.behavior.max_visible, 1);
+        assert_eq!(cfg.behavior.poll_ms, 150);
+        assert_eq!(cfg.behavior.duration_secs, d.behavior.duration_secs);
+        assert_eq!(cfg.effects.speed, 1.0);
+    }
+
+    #[test]
+    fn old_altgr_shortcuts_move_to_the_new_ones() {
+        let mut cfg: Config = toml::from_str("[shortcuts]\nquiet = \"Ctrl+Alt+Q\"\ndismiss_all = \"Win+Shift+H\"\n").unwrap();
+        cfg.sanitize();
+        assert_eq!(cfg.shortcuts.quiet, "Ctrl+Shift+Alt+Q");
+        assert_eq!(cfg.shortcuts.dismiss_all, "Win+Shift+H");
+    }
 }

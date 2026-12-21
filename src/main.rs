@@ -59,8 +59,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB: &str = "https://github.com/MxthThunder/Hush";
 
 const WM_TRAY: u32 = WM_APP + 1;
-const WM_ACCESS: u32 = WM_APP + 3;
+pub const WM_ACCESS: u32 = WM_APP + 3;
 const WM_CLOSE_MENU: u32 = WM_APP + 4;
+/// Open the "pick a sound file" dialog (outside of any app-state borrow).
+const WM_PICK_SOUND: u32 = WM_APP + 46;
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 /// tray menu window while it is open (read by the mouse hook)
@@ -108,7 +110,9 @@ pub fn force_foreground(hwnd: HWND) {
         let fg = GetForegroundWindow();
         let fg_thread = GetWindowThreadProcessId(fg, None);
         let me = windows::Win32::System::Threading::GetCurrentThreadId();
-        if fg_thread != 0 && fg_thread != me {
+        // Joining a hung app's input queue would hang Hush too.
+        let hung = !fg.0.is_null() && IsHungAppWindow(fg).as_bool();
+        if fg_thread != 0 && fg_thread != me && !hung {
             let _ = windows::Win32::System::Threading::AttachThreadInput(me, fg_thread, true);
             let _ = SetForegroundWindow(hwnd);
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
@@ -122,13 +126,62 @@ const TIMER_ID: usize = 1;
 /// Settings are saved shortly after the last change instead of on every
 /// slider step.
 const SAVE_TIMER_ID: usize = 2;
+/// Clears a copied one-time code from the clipboard after a minute.
+const CLIP_TIMER_ID: usize = 3;
+const CLIP_CLEAR_MS: u32 = 60_000;
+/// Clipboard sequence number right after Hush copied a code.
+static CLIP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// COM for a worker thread (multithreaded). Uninitialises on drop, if it
+/// was this guard that initialised it.
+pub struct ComGuard(bool);
+
+impl ComGuard {
+    pub fn mta() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
+/// Largest hush.log before it's moved to hush.log.old and started fresh.
+const LOG_MAX: u64 = 1024 * 1024;
+
 pub fn log(msg: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(config::data_dir().join("hush.log")) {
-        let _ = writeln!(f, "{msg}");
+    let path = config::data_dir().join("hush.log");
+    if std::fs::metadata(&path).map(|m| m.len() > LOG_MAX).unwrap_or(false) {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
     }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let t = unsafe { GetLocalTime() };
+        let _ = writeln!(f, "{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {msg}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    }
+}
+
+/// Like `log`, but at most once a minute per `key`, for errors that could
+/// otherwise repeat every frame or every poll.
+pub fn log_every_minute(key: &str, msg: &str) {
+    static LAST: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut last) = LAST.lock() else { return };
+    if let Some(e) = last.iter_mut().find(|e| e.0 == key) {
+        if e.1.elapsed().as_secs() < 60 {
+            return;
+        }
+        e.1 = Instant::now();
+    } else {
+        last.push((key.to_string(), Instant::now()));
+    }
+    drop(last);
+    log(msg);
 }
 
 // ---------------------------------------------------------------- animation
@@ -219,6 +272,10 @@ struct Card {
     status: Option<&'static str>,
     /// one-time code found in the message (offered as "Copy 482913")
     otp: Option<String>,
+    /// first half of an emoji typed into the reply box (UTF-16 high surrogate)
+    high: u16,
+    /// when "Sending…" started (a stuck reply gives up after a while)
+    sending_since: Instant,
 }
 
 /// Shared state for the tray menu and the settings window.
@@ -290,6 +347,35 @@ fn now_hhmm() -> String {
     format!("{:02}:{:02}", t.wHour, t.wMinute)
 }
 
+/// Work area of the monitor under the mouse (for the tray menu and settings).
+pub fn work_area_at_cursor() -> RECT {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return mi.rcWork;
+        }
+    }
+    work_area()
+}
+
+/// Scale of the main display (where cards appear), read fresh each time so
+/// a change to Windows' display scaling is picked up without a restart.
+pub fn primary_scale() -> f32 {
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (mut x, mut y) = (0u32, 0u32);
+        let dpi = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 { x } else { GetDpiForSystem() };
+        (dpi as f32 / 96.0).clamp(0.5, 5.0)
+    }
+}
+
+/// Work area of the main display (cards go where Windows' own banners go).
 pub fn work_area() -> RECT {
     let mut r = RECT::default();
     unsafe {
@@ -358,10 +444,13 @@ fn clipboard_text() -> String {
         let mut out = String::new();
         if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
             let g = windows::Win32::Foundation::HGLOBAL(h.0);
+            // Other apps put this text there and may leave off the final 0,
+            // so never read past the memory block itself.
+            let max = (windows::Win32::System::Memory::GlobalSize(g) / 2).min(4000);
             let p = GlobalLock(g) as *const u16;
             if !p.is_null() {
                 let mut n = 0;
-                while *p.add(n) != 0 && n < 4000 {
+                while n < max && *p.add(n) != 0 {
                     n += 1;
                 }
                 out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
@@ -377,17 +466,25 @@ fn clipboard_text() -> String {
 /// cloud clipboard, since it's usually a one-time code.
 fn set_clipboard_text(text: &str) -> bool {
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     const CF_UNICODETEXT: u32 = 13;
     unsafe fn put(format: u32, bytes: &[u8]) -> bool {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return false;
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        if SetClipboardData(format, Some(HANDLE(g.0))).is_ok() {
+            true
+        } else {
+            // still ours if the clipboard didn't take it
+            let _ = GlobalFree(Some(g));
+            false
+        }
     }
     unsafe {
         let main = HWND(MAIN_HWND.load(Ordering::Relaxed) as _);
@@ -453,6 +550,9 @@ fn pick_wav(owner: HWND) -> Option<String> {
         }
     }
 }
+
+/// Longest reply that can be typed or pasted into a card.
+const MAX_REPLY: usize = 2000;
 
 pub const SOUNDS: [&str; 6] = ["off", "soft", "chime", "mail", "pop", "custom"];
 
@@ -790,6 +890,8 @@ impl App {
                 draft_since: Instant::now(),
                 status: None,
                 otp,
+                high: 0,
+                sending_since: Instant::now(),
             };
             self.cards.insert(0, card);
 
@@ -820,6 +922,7 @@ impl App {
     }
 
     /// Typing in a card's reply box. `ch` is a WM_CHAR code (0x1b = Escape).
+    /// Emoji arrive as two codes (a UTF-16 surrogate pair) and are joined.
     fn reply_key(&mut self, hwnd: HWND, ch: u32) {
         let Some(i) = self.index_of(hwnd) else { return };
         if self.cards[i].status.is_some() {
@@ -848,11 +951,30 @@ impl App {
                 let cut = draft.rfind(' ').map(|p| p + 1).unwrap_or(0);
                 draft.truncate(cut);
             }
-            0x16 => draft.push_str(&clipboard_text().replace(['\r', '\n'], " ")),
+            0x16 => {
+                let room = MAX_REPLY.saturating_sub(draft.chars().count());
+                let paste: String = clipboard_text().replace(['\r', '\n'], " ").chars().filter(|c| !c.is_control()).take(room).collect();
+                draft.push_str(&paste);
+            }
             0x01 => {} // Ctrl+A
+            0xD800..=0xDBFF => {
+                // first half of an emoji; the second half comes next
+                self.cards[i].high = ch as u16;
+                return;
+            }
+            0xDC00..=0xDFFF => {
+                let hi = std::mem::take(&mut self.cards[i].high);
+                let draft = self.cards[i].draft.get_or_insert_with(String::new);
+                if hi != 0 && draft.chars().count() < MAX_REPLY {
+                    let cp = 0x10000 + (((hi as u32) - 0xD800) << 10) + (ch - 0xDC00);
+                    if let Some(c) = char::from_u32(cp) {
+                        draft.push(c);
+                    }
+                }
+            }
             c if c >= 0x20 => {
                 if let Some(c) = char::from_u32(c) {
-                    if draft.chars().count() < 2000 {
+                    if draft.chars().count() < MAX_REPLY {
                         draft.push(c);
                     }
                 }
@@ -871,6 +993,7 @@ impl App {
             return;
         }
         c.status = Some("Sending…");
+        c.sending_since = Instant::now();
         reply::send(c.notif.title.clone(), c.notif.body.clone(), text, self.main.0 as isize, c.hwnd.0 as isize, c.back_to);
         self.render(i);
     }
@@ -910,8 +1033,8 @@ impl App {
             self.flush_save();
             set_mouse_hook(false);
             banner::set(false, &[]);
-            let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.main, uID: 1, ..Default::default() };
-            let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+            let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.main, uID: 1, ..Default::default() };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
         }
         std::process::exit(0)
@@ -947,7 +1070,7 @@ impl App {
             let cfg = card_cfg(&self.cfg, c.expanded, c.notif.id != 0);
             self.gfx.draw_card(&b, &cfg, &st, 0.0, 0.0, &Matrix3x2::identity());
             if let Err(e) = self.gfx.end() {
-                log(&format!("draw failed: {e}"));
+                log_every_minute("draw", &format!("draw failed: {e}"));
             }
         }
         unsafe {
@@ -982,6 +1105,12 @@ impl App {
                     }
                 }
                 Phase::Hold => {
+                    if c.status == Some("Sending…") && c.sending_since.elapsed().as_secs() > 45 {
+                        // the reply never reported back: stop waiting on it
+                        c.status = Some("Not sent");
+                        c.remaining = 2.5;
+                        c.hover = false;
+                    }
                     let done = c.status.is_some_and(|s| s != "Sending…");
                     if (!c.hover || done) && c.draft.is_none() && c.status != Some("Sending…") && c.duration > 0.0 {
                         c.remaining -= dt;
@@ -1127,8 +1256,15 @@ impl App {
     /// Copies a card's one-time code and shows "Copied" before it closes.
     fn copy_code(&mut self, i: usize) {
         let Some(code) = self.cards[i].otp.clone() else { return };
+        let copied = set_clipboard_text(&code);
+        if copied {
+            unsafe {
+                CLIP_SEQ.store(windows::Win32::System::DataExchange::GetClipboardSequenceNumber(), Ordering::Relaxed);
+                SetTimer(Some(self.main), CLIP_TIMER_ID, CLIP_CLEAR_MS, None);
+            }
+        }
         let c = &mut self.cards[i];
-        c.status = Some(if set_clipboard_text(&code) { "Copied ✓" } else { "Couldn't copy" });
+        c.status = Some(if copied { "Copied ✓" } else { "Couldn't copy" });
         c.remaining = c.remaining.min(1.4);
         if c.duration <= 0.0 {
             c.duration = 1.4;
@@ -1190,6 +1326,25 @@ impl App {
             self.cards[i].y = self.cards[i].target_y;
             self.render(i);
         }
+    }
+
+    /// Windows' display scaling or screens changed: redraw at the new size.
+    fn display_changed(&mut self) {
+        self.work = work_area();
+        let scale = primary_scale();
+        if (scale - self.gfx.scale).abs() > 0.01 {
+            self.gfx.scale = scale;
+            self.gfx.clear_fmts();
+            // panels were sized for the old scale
+            self.close_menu();
+            if self.settings.take().is_some() {
+                self.open_settings();
+            }
+            self.refresh_cards();
+        } else {
+            self.layout();
+        }
+        self.ensure_timer();
     }
 
     fn reload(&mut self) {
@@ -1390,18 +1545,17 @@ impl App {
                 replay = true;
             }
             Act::Sound(i) => {
-                if SOUNDS[i as usize] == "custom" {
-                    let owner = self.settings.as_ref().map(|s| s.ps.panel.hwnd).unwrap_or(self.main);
-                    match pick_wav(owner) {
-                        Some(f) => {
-                            self.cfg.effects.sound_file = f;
-                            self.cfg.effects.sound = "custom".into();
-                        }
-                        None => return,
+                let Some(&name) = SOUNDS.get(i as usize) else { return };
+                if name == "custom" {
+                    // The file dialog runs its own message loop; open it from
+                    // the main window, outside this borrow of the app state,
+                    // so cards, shortcuts and new notifications keep working.
+                    unsafe {
+                        let _ = PostMessageW(Some(self.main), WM_PICK_SOUND, WPARAM(0), LPARAM(0));
                     }
-                } else {
-                    self.cfg.effects.sound = SOUNDS[i as usize].into();
+                    return;
                 }
+                self.cfg.effects.sound = name.into();
                 play_sound(&self.cfg);
             }
             Act::CycleSound => {
@@ -1932,6 +2086,39 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| a.flush_save());
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == CLIP_TIMER_ID => {
+            let _ = KillTimer(Some(hwnd), CLIP_TIMER_ID);
+            use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard};
+            // only if the code is still what's on the clipboard
+            if GetClipboardSequenceNumber() == CLIP_SEQ.load(Ordering::Relaxed) && OpenClipboard(Some(hwnd)).is_ok() {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
+            }
+            LRESULT(0)
+        }
+        reply::WM_RESTORE_FOCUS => {
+            let back = HWND(wp.0 as *mut _);
+            if IsWindow(Some(back)).as_bool() {
+                force_foreground(back);
+            }
+            LRESULT(0)
+        }
+        WM_PICK_SOUND => {
+            let owner = with_app(|a| a.settings.as_ref().map(|s| s.ps.panel.hwnd).unwrap_or(a.main)).unwrap_or(hwnd);
+            if let Some(f) = pick_wav(owner) {
+                with_app(|a| {
+                    a.cfg.effects.sound_file = f;
+                    a.cfg.effects.sound = "custom".into();
+                    play_sound(&a.cfg);
+                    a.after_change(true);
+                });
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            with_app(|a| a.display_changed());
+            LRESULT(0)
+        }
         reply::WM_REPLY_DONE => {
             with_app(|a| {
                 if let Some(i) = a.index_of(HWND(lp.0 as *mut _)) {
@@ -2016,7 +2203,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 with_app(|a| {
                     a.info(
                         "Hush needs notification access",
-                        "Turn on \"Allow apps to access notifications\" in Settings, then restart Hush. Click here to open Settings.",
+                        "Turn on \"Allow apps to access notifications\" in Settings and Hush picks up again on its own. Click here to open Settings.",
                         Some("ms-settings:privacy-notifications"),
                     )
                 });
@@ -2040,8 +2227,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             with_app(|a| {
-                a.work = work_area();
-                a.layout();
+                a.display_changed();
                 if msg == WM_SETTINGCHANGE {
                     a.follow_theme();
                 }
@@ -2055,8 +2241,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 a.menu = None;
                 a.settings = None;
             });
-            let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
-            let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+            let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -2077,6 +2263,20 @@ fn taskbar_created() -> u32 {
 
 /// Hush's own icon (embedded in the exe), small or large, at the right DPI.
 pub fn app_icon(large: bool) -> HICON {
+    // Loaded once each and kept: the tray re-adds its icon whenever Explorer
+    // restarts, and a fresh copy every time would never be freed.
+    static ICONS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
+    let slot = &ICONS[large as usize];
+    let have = slot.load(Ordering::Relaxed);
+    if have != 0 {
+        return HICON(have as *mut _);
+    }
+    let icon = load_app_icon(large);
+    slot.store(icon.0 as isize, Ordering::Relaxed);
+    icon
+}
+
+fn load_app_icon(large: bool) -> HICON {
     unsafe {
         // user32 only (LoadIconMetric would need the comctl32 v6 manifest)
         let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -2104,7 +2304,7 @@ fn add_tray(hwnd: HWND) {
         for (i, ch) in "Hush".encode_utf16().enumerate() {
             nid.szTip[i] = ch;
         }
-        let _ = Shell_NotifyIconW(NIM_ADD, &mut nid);
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
 }
 
@@ -2139,7 +2339,24 @@ fn request_access(main: HWND) {
     }
 }
 
+/// Puts Windows back the way it was if Hush crashes: the crash goes in
+/// hush.log, the tray icon is removed and Windows' own banners come back.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("crash: {info}"));
+        banner::restore();
+        unsafe {
+            let main = HWND(MAIN_HWND.load(Ordering::Relaxed) as _);
+            if !main.0.is_null() {
+                let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: main, uID: 1, ..Default::default() };
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+        }
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     // `hush.exe --shots <dir>` renders the menu, settings tabs and skins to PNGs (for docs).
     let args: Vec<String> = std::env::args().collect();
     let shots = args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1).cloned());
@@ -2206,7 +2423,8 @@ fn main() {
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
         let (cfg, cfg_err) = config::load();
-        let mut scale = GetDpiForSystem() as f32 / 96.0;
+        reply::tidy_debug_files();
+        let mut scale = primary_scale();
         // screenshots for docs can be rendered at any size: HUSH_SHOT_SCALE=2
         if shots.is_some() {
             if let Some(s) = std::env::var("HUSH_SHOT_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {

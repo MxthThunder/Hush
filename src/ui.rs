@@ -412,7 +412,7 @@ impl<'a> Ui<'a> {
             let ix = x + 3.0 + i as f32 * iw;
             let r = rect(ix, y, ix + iw, y + h);
             let hot = self.hot(&r) && i != selected;
-            let c = if i == selected { self.t.ink } else if hot { self.t.ink } else { self.t.muted };
+            let c = if i == selected || hot { self.t.ink } else { self.t.muted };
             self.text(it, ix, y, iw, h, 11.5, if i == selected { 650 } else { 500 }, c, Align::Center);
             self.hit(r, act(i));
         }

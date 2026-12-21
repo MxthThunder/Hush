@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use windows::core::{w, BSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, IsWindowVisible, PostMessageW, WM_APP};
@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, IsWindowVis
 /// Sent to Hush's main window when a reply finishes: wParam 1 = sent,
 /// 0 = Notification Center was shown instead. lParam = the card's window.
 pub const WM_REPLY_DONE: u32 = WM_APP + 41;
+/// Asks the UI thread to give focus back to a window (wParam).
+pub const WM_RESTORE_FOCUS: u32 = WM_APP + 45;
 
 /// How often to re-check while waiting for Notification Center to update.
 const STEP: Duration = Duration::from_millis(25);
@@ -29,6 +31,71 @@ fn fail(msg: &str) -> windows::core::Error {
 
 fn norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Which Notification Center entry a reply should go to. Entries read
+/// "<title>. <text>. . Received at 14:09", so the entry must *start* with the
+/// sender's name; a name that only appears somewhere inside another entry
+/// ("Dad: tell mom hi") doesn't count. When more than one entry fits and the
+/// text can't tell them apart, there's no answer: sending to a guess could put
+/// a private message in the wrong chat.
+pub(crate) fn pick_strict(names: &[String], title: &str, body: &str) -> Option<usize> {
+    let t = norm(title);
+    if t.is_empty() {
+        return None;
+    }
+    let b: String = norm(body).chars().take(30).collect();
+    let starts = |n: &str| {
+        let n = norm(n);
+        n.starts_with(&t) && n[t.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric())
+    };
+    let by_title: Vec<usize> = (0..names.len()).filter(|&i| starts(&names[i])).collect();
+    match by_title.len() {
+        0 => None,
+        1 => Some(by_title[0]),
+        _ if b.is_empty() => None,
+        _ => {
+            let both: Vec<usize> = by_title.iter().copied().filter(|&i| norm(&names[i]).contains(&b)).collect();
+            (both.len() == 1).then(|| both[0])
+        }
+    }
+}
+
+/// Looser match, only for *showing* an entry (the user sees it and decides).
+pub(crate) fn pick_loose(names: &[String], title: &str, body: &str) -> Option<usize> {
+    if let Some(i) = pick_strict(names, title, body) {
+        return Some(i);
+    }
+    let t = norm(title);
+    let b: String = norm(body).chars().take(30).collect();
+    let named: Vec<usize> = (0..names.len()).filter(|&i| !t.is_empty() && norm(&names[i]).contains(&t)).collect();
+    named
+        .iter()
+        .copied()
+        .find(|&i| !b.is_empty() && norm(&names[i]).contains(&b))
+        .or(named.first().copied())
+        .or_else(|| (0..names.len()).find(|&i| !b.is_empty() && norm(&names[i]).contains(&b)))
+}
+
+/// Only one reply (or "open in Notification Center") at a time: they all
+/// drive the same Notification Center.
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Keeps Notification Center off-screen while alive; always lets it show
+/// again when dropped, even if a reply bails out early.
+struct Silent;
+
+impl Silent {
+    fn on() -> Self {
+        crate::banner::SILENT_CENTER.store(true, Ordering::Relaxed);
+        Silent
+    }
+}
+
+impl Drop for Silent {
+    fn drop(&mut self) {
+        crate::banner::SILENT_CENTER.store(false, Ordering::Relaxed);
+    }
 }
 
 struct Ua {
@@ -105,24 +172,17 @@ impl Ua {
     /// "<title>. <text>. . Received at 14:09". Chat apps update one entry per
     /// conversation with the newest message, so the title (the sender) is what
     /// matters; the text only breaks ties.
-    unsafe fn target(&self, root: &IUIAutomationElement, title: &str, body: &str) -> windows::core::Result<IUIAutomationElement> {
-        let t = norm(title);
-        let b: String = norm(body).chars().take(30).collect();
+    unsafe fn target(&self, root: &IUIAutomationElement, title: &str, body: &str, strict: bool) -> windows::core::Result<IUIAutomationElement> {
         let items = self.cond_type(UIA_ListItemControlTypeId)?;
         let more = self.cond_id("SeeMoreLessButton")?;
         let start = Instant::now();
         let mut opened_groups = false;
         loop {
             let list = self.find(root, &items);
-            let named: Vec<_> = list.iter().filter(|(_, n, _)| !t.is_empty() && norm(n).contains(&t)).collect();
-            let pick = named
-                .iter()
-                .find(|(_, n, _)| !b.is_empty() && norm(n).contains(&b))
-                .or(named.first())
-                .map(|(e, _, _)| e.clone())
-                .or_else(|| list.iter().find(|(_, n, _)| !b.is_empty() && norm(n).contains(&b)).map(|(e, _, _)| e.clone()));
-            if let Some(el) = pick {
-                return Ok(el);
+            let names: Vec<String> = list.iter().map(|(_, n, _)| n.clone()).collect();
+            let pick = if strict { pick_strict(&names, title, body) } else { pick_loose(&names, title, body) };
+            if let Some(i) = pick {
+                return Ok(list[i].0.clone());
             }
             // Hidden in a collapsed group ("+12 notifications")? Open groups once.
             if !opened_groups && !list.is_empty() {
@@ -134,7 +194,7 @@ impl Ua {
                 opened_groups = true;
             }
             if start.elapsed() > Duration::from_millis(1500) {
-                return Err(fail("notification not found in Notification Center"));
+                return Err(fail("couldn't tell which notification to reply to"));
             }
             std::thread::sleep(STEP);
         }
@@ -202,17 +262,19 @@ unsafe fn invoke(el: &IUIAutomationElement) -> bool {
 /// without showing anything. `back_to` is the window to give focus back to.
 pub fn send(title: String, body: String, text: String, main: isize, card: isize, back_to: isize) {
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        let _com = crate::ComGuard::mta();
         let t0 = Instant::now();
-        crate::banner::SILENT_CENTER.store(true, Ordering::Relaxed);
+        let silent = Silent::on();
         crate::shell_open("ms-actioncenter:", None);
         let r = Ua::new().and_then(|ua| send_inner(&ua, &title, &body, &text));
-        // Hand focus back; Notification Center closes when it loses focus.
+        // Hand focus back (done by the UI thread); Notification Center closes
+        // when it loses focus.
         if back_to != 0 {
-            crate::force_foreground(HWND(back_to as *mut _));
+            let _ = PostMessageW(Some(HWND(main as *mut _)), WM_RESTORE_FOCUS, WPARAM(back_to as usize), LPARAM(0));
         }
         std::thread::sleep(Duration::from_millis(120));
-        crate::banner::SILENT_CENTER.store(false, Ordering::Relaxed);
+        drop(silent);
         let ok = match r {
             Ok(()) => {
                 crate::log(&format!("reply: sent in {} ms", t0.elapsed().as_millis()));
@@ -230,7 +292,7 @@ pub fn send(title: String, body: String, text: String, main: isize, card: isize,
 
 unsafe fn send_inner(ua: &Ua, title: &str, body: &str, text: &str) -> windows::core::Result<()> {
     let root = ua.wait_center()?;
-    let target = ua.target(&root, title, body)?;
+    let target = ua.target(&root, title, body, true)?;
     let (edit, send) = ua.reply_box(&target)?;
     debug_dump(ua, &target);
     let value: IUIAutomationValuePattern = edit.GetCurrentPatternAs(UIA_ValuePatternId)?;
@@ -248,7 +310,7 @@ unsafe fn send_inner(ua: &Ua, title: &str, body: &str, text: &str) -> windows::c
 unsafe fn show(ua: &Ua, title: &str, body: &str, text: Option<&str>) -> windows::core::Result<()> {
     crate::shell_open("ms-actioncenter:", None);
     let root = ua.wait_center()?;
-    let target = ua.target(&root, title, body)?;
+    let target = ua.target(&root, title, body, false)?;
     match ua.reply_box(&target) {
         Ok((edit, _)) => {
             if let Some(t) = text {
@@ -266,7 +328,8 @@ unsafe fn show(ua: &Ua, title: &str, body: &str, text: Option<&str>) -> windows:
 /// Notification Center so its buttons can be used.
 pub fn open(title: String, body: String) {
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        let _com = crate::ComGuard::mta();
         if let Err(e) = Ua::new().and_then(|ua| show(&ua, &title, &body, None)) {
             crate::log(&format!("reply: {e}"));
         }
@@ -280,7 +343,7 @@ pub fn center_seen(hwnd: isize) {
         return;
     }
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = crate::ComGuard::mta();
         std::thread::sleep(Duration::from_millis(600));
         if let Ok(ua) = Ua::new() {
             if let Ok(root) = ua.ua.ElementFromHandle(HWND(hwnd as *mut _)) {
@@ -288,6 +351,15 @@ pub fn center_seen(hwnd: isize) {
             }
         }
     });
+}
+
+/// The debug dump holds notification text, so once debugging is switched
+/// off (the debug-reply file removed) the old dump is deleted at startup.
+pub fn tidy_debug_files() {
+    let dir = crate::config::data_dir();
+    if !dir.join("debug-reply").exists() {
+        let _ = std::fs::remove_file(dir.join("reply-dump.txt"));
+    }
 }
 
 /// If %APPDATA%\Hush\debug-reply exists, write what's under `root` to
@@ -314,4 +386,39 @@ unsafe fn debug_dump(ua: &Ua, root: &IUIAutomationElement) {
     }
     crate::log(&format!("reply: dumped {} lines", out.lines().count()));
     let _ = std::fs::write(dir.join("reply-dump.txt"), out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pick_loose, pick_strict};
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn strict_needs_the_entry_to_start_with_the_sender() {
+        let nc = v(&["Dad. tell mom I'm late. . Received at 14:02", "Mom. are you coming?. . Received at 14:09"]);
+        assert_eq!(pick_strict(&nc, "Mom", "are you coming?"), Some(1));
+        // only Dad's entry mentions "mom": no match, don't guess
+        let only_dad = v(&["Dad. tell mom I'm late. . Received at 14:02"]);
+        assert_eq!(pick_strict(&only_dad, "Mom", "are you coming?"), None);
+        // "Momo" is someone else
+        let momo = v(&["Momo. hey. . Received at 14:00"]);
+        assert_eq!(pick_strict(&momo, "Mom", "hey"), None);
+    }
+
+    #[test]
+    fn strict_refuses_to_guess_between_two() {
+        let nc = v(&["Priya. see you at 7. . Received", "Priya. bring the charger. . Received"]);
+        assert_eq!(pick_strict(&nc, "Priya", "bring the charger"), Some(1));
+        assert_eq!(pick_strict(&nc, "Priya", "something else"), None);
+        assert_eq!(pick_strict(&nc, "Priya", ""), None);
+    }
+
+    #[test]
+    fn loose_is_only_for_showing() {
+        let only_dad = v(&["Dad. tell mom I'm late. . Received at 14:02"]);
+        assert_eq!(pick_loose(&only_dad, "Mom", "x"), Some(0));
+    }
 }

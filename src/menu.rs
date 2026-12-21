@@ -282,7 +282,7 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut pt);
         }
-        let wa = crate::work_area();
+        let wa = crate::work_area_at_cursor();
         let mut x = pt.x - w + (M * s) as i32 + (24.0 * s) as i32;
         let mut y = pt.y - h + (M * s) as i32 - (8.0 * s) as i32;
         x = x.clamp(wa.left, (wa.right - w).max(wa.left));
@@ -310,7 +310,9 @@ impl App {
             build(self, &mut ui);
             busy |= ui.animating;
             ps.hits = std::mem::take(&mut ui.hits);
-            let _ = self.gfx.end();
+            if let Err(e) = self.gfx.end() {
+                crate::log_every_minute("draw-menu", &format!("menu draw failed: {e}"));
+            }
         }
         let dy = ((1.0 - e) * 12.0 * self.gfx.scale) as i32;
         ps.panel.present(ps.panel.x, ps.panel.y + dy, e);

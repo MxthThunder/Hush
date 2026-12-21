@@ -43,16 +43,16 @@ pub struct Source {
 
 // ------------------------------------------------------------ notification database
 
-type Open = unsafe extern "system" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-type Prepare = unsafe extern "system" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
-type BindInt64 = unsafe extern "system" fn(*mut c_void, c_int, i64) -> c_int;
-type BindText = unsafe extern "system" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int;
-type Step = unsafe extern "system" fn(*mut c_void) -> c_int;
-type ColBlob = unsafe extern "system" fn(*mut c_void, c_int) -> *const c_void;
-type ColBytes = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
-type Finalize = unsafe extern "system" fn(*mut c_void) -> c_int;
-type Close = unsafe extern "system" fn(*mut c_void) -> c_int;
-type Busy = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
+type Open = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
+type Prepare = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
+type BindInt64 = unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int;
+type BindText = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int;
+type Step = unsafe extern "C" fn(*mut c_void) -> c_int;
+type ColBlob = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_void;
+type ColBytes = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type Finalize = unsafe extern "C" fn(*mut c_void) -> c_int;
+type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
+type Busy = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 
 struct Sqlite {
     open: Open,
@@ -78,7 +78,7 @@ fn sqlite() -> Option<&'static Sqlite> {
         let h = LoadLibraryExW(PCWSTR(HSTRING::from("winsqlite3.dll").as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         macro_rules! f {
             ($n:literal) => {
-                std::mem::transmute(GetProcAddress(h, windows::core::s!($n))?)
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress(h, windows::core::s!($n))?)
             };
         }
         Some(Sqlite {
@@ -219,12 +219,15 @@ fn sender_image(xml: &str) -> Option<Source> {
 // ------------------------------------------------------------ loading
 
 fn percent_decode(s: &str) -> String {
+    // Works on bytes: "%" can be followed by any character, including ones
+    // that take several bytes, so never slice the string itself here.
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+            if let Some(v) = hex {
                 out.push(v);
                 i += 3;
                 continue;
@@ -259,12 +262,22 @@ fn local_path(src: &str, aumid: &str) -> Option<std::path::PathBuf> {
         return None;
     };
     let path = std::path::PathBuf::from(p);
-    // no "..", only real files
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if !is_safe_local(&path) {
         return None;
     }
     let meta = std::fs::metadata(&path).ok()?;
     (meta.is_file() && meta.len() <= MAX_BYTES as u64).then_some(path)
+}
+
+/// Only a plain file on a drive letter ("C:\..."). Rejects network shares
+/// ("\\server\share", which would make Windows sign in to that server and
+/// hand it your login hash), device paths ("\\?\", "\\.\") and "..".
+fn is_safe_local(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut comps = path.components();
+    let disk = matches!(comps.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+    let root = matches!(comps.next(), Some(Component::RootDir));
+    disk && root && comps.all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Decodes any image Windows can read (PNG, JPEG, WebP, GIF, BMP…) into a
@@ -393,6 +406,12 @@ pub fn download(url: &str) -> Option<Arc<Icon>> {
     if !ONLINE.load(Ordering::Relaxed) {
         return None;
     }
+    // the same picture may have been queued more than once
+    if let Ok(c) = cache().lock() {
+        if let Some(hit) = c.get(url) {
+            return hit.clone();
+        }
+    }
     let icon = match load_url(url) {
         Ok(i) => Some(Arc::new(i)),
         Err(_) => {
@@ -413,4 +432,34 @@ pub fn load_for_shots(path: &str, logo: bool) -> Option<Arc<Icon>> {
     }
     let i = load_file(p).ok()?;
     Some(Arc::new(if logo { Icon::trimmed(i.w, i.h, i.px) } else { i }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_safe_local, percent_decode};
+    use std::path::Path;
+
+    #[test]
+    fn percent_decode_never_panics() {
+        assert_eq!(percent_decode("/C:/a%20b.png"), "/C:/a b.png");
+        // "%" followed by a multi-byte character used to crash Hush
+        assert_eq!(percent_decode("/C:/x%€1.png"), "/C:/x%€1.png");
+        assert_eq!(percent_decode("%é%"), "%é%");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn only_local_drive_paths() {
+        assert!(is_safe_local(Path::new(r"C:\Users\me\AppData\Local\pic.png")));
+        assert!(is_safe_local(Path::new("C:/Users/me/pic.png")));
+        // network shares would make Windows sign in to someone else's server
+        assert!(!is_safe_local(Path::new(r"\\evil.example\share\a.png")));
+        assert!(!is_safe_local(Path::new(r"\\?\UNC\evil.example\share\a.png")));
+        assert!(!is_safe_local(Path::new(r"\\?\C:\a.png")));
+        assert!(!is_safe_local(Path::new(r"\\.\C:\a.png")));
+        assert!(!is_safe_local(Path::new(r"\a.png")));
+        assert!(!is_safe_local(Path::new(r"C:a.png")));
+        assert!(!is_safe_local(Path::new(r"C:\Users\..\Windows\a.png")));
+    }
 }

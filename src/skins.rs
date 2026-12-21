@@ -121,6 +121,10 @@ pub fn all() -> Vec<Skin> {
         let mut files: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "toml").unwrap_or(false)).collect();
         files.sort();
         for p in files {
+            // a skin is a few hundred bytes; skip anything that clearly isn't one
+            if std::fs::metadata(&p).map(|m| m.len() > 64 * 1024).unwrap_or(true) {
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&p) else { continue };
             match toml::from_str::<SkinFile>(&text) {
                 Ok(f) => {
@@ -129,7 +133,9 @@ pub fn all() -> Vec<Skin> {
                     } else {
                         f.name
                     };
-                    list.push(Skin { name, look: f.appearance, builtin: false });
+                    let mut look = f.appearance;
+                    look.sanitize();
+                    list.push(Skin { name, look, builtin: false });
                 }
                 Err(e) => crate::log(&format!("skin {}: {e}", p.display())),
             }

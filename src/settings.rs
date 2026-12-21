@@ -497,12 +497,15 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.section("Extras", x, y, w);
     y += 22.0;
     let sc = &app.cfg.shortcuts;
-    let keys = [(&sc.dismiss_all, "close all"), (&sc.reply_latest, "reply"), (&sc.quiet, "pause")]
-        .iter()
-        .filter(|(k, _)| !k.trim().is_empty())
-        .map(|(k, what)| format!("{k} {what}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let set: Vec<(&String, &str)> = [(&sc.dismiss_all, "close all"), (&sc.reply_latest, "reply"), (&sc.quiet, "pause")].into_iter().filter(|(k, _)| !k.trim().is_empty()).collect();
+    // "Ctrl+Shift+Alt + X close all · R reply · Q pause" when they share the modifiers
+    let split = |k: &str| k.rsplit_once('+').map(|(m, key)| (m.trim().to_string(), key.trim().to_string()));
+    let parts: Vec<_> = set.iter().filter_map(|(k, _)| split(k)).collect();
+    let keys = if parts.len() == set.len() && !parts.is_empty() && parts.iter().all(|p| p.0 == parts[0].0) {
+        format!("{} + {}", parts[0].0, set.iter().zip(&parts).map(|((_, what), p)| format!("{} {what}", p.1)).collect::<Vec<_>>().join(" · "))
+    } else {
+        set.iter().map(|(k, what)| format!("{k} {what}")).collect::<Vec<_>>().join(" · ")
+    };
     let mut rows = vec![
         ("Copy button for codes", "Cards with a one-time code (OTP) get a Copy button".to_string(), Flag::OtpCopy),
         ("Keyboard shortcuts", keys, Flag::Shortcuts),
@@ -560,7 +563,7 @@ impl App {
         }
         let sc = self.gfx.scale;
         let (w, h) = (((W + M * 2.0) * sc).ceil() as i32, ((H + M * 2.0) * sc).ceil() as i32);
-        let wa = crate::work_area();
+        let wa = crate::work_area_at_cursor();
         let x = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
         let y = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
         let Some(panel) = Panel::new(WS_EX_APPWINDOW, w!("Hush settings"), x, y, w, h) else { return };
@@ -599,7 +602,9 @@ impl App {
             frame = Some(build(self, &st, &mut ui));
             busy |= ui.animating;
             st.ps.hits = std::mem::take(&mut ui.hits);
-            let _ = self.gfx.end();
+            if let Err(e) = self.gfx.end() {
+                crate::log_every_minute("draw-settings", &format!("settings draw failed: {e}"));
+            }
         }
         if let Some(f) = frame {
             st.content_h = f.content_h;

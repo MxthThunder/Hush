@@ -100,8 +100,11 @@ impl Gfx {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            // Software rendering: cards and panels are small, and a software
+            // target can't be lost when the graphics driver resets or updates
+            // (a hardware one would need rebuilding, or every card goes blank).
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                 dpiX: 96.0,
                 dpiY: 96.0,
@@ -184,10 +187,14 @@ impl Gfx {
         unsafe {
             let bounds = RECT { left: 0, top: 0, right: w, bottom: h };
             self.rt.BindDC(hdc, &bounds)?;
+            // Everything that can fail comes before BeginDraw: callers only
+            // call end() when this succeeds, and a frame left open would
+            // make every later frame fail.
+            let brush = self.rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 1.0), None)?;
             self.rt.BeginDraw();
             self.rt.SetTransform(&Matrix3x2::identity());
             self.rt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
-            self.rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 1.0), None)
+            Ok(brush)
         }
     }
 
