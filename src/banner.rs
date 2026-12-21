@@ -20,6 +20,21 @@ pub static NOTIFICATION_CENTER: std::sync::atomic::AtomicIsize = std::sync::atom
 pub static SILENT_CENTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use std::sync::atomic::Ordering;
 
+/// Called when Reply finds Notification Center itself (the hook missed it).
+/// Remembers the window and, if a reply is being sent, moves it off-screen
+/// right away so it never flashes up.
+pub fn found_center(hwnd: HWND) {
+    NOTIFICATION_CENTER.store(hwnd.0 as isize, Ordering::Relaxed);
+    if SILENT_CENTER.load(Ordering::Relaxed) {
+        unsafe {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() && r.left > OFF / 2 {
+                let _ = SetWindowPos(hwnd, None, OFF, OFF, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    }
+}
+
 /// Windows' banners Hush moved off-screen, with where they were, so they can
 /// be put back when Hush stops (or crashes). Shared with the panic hook,
 /// which may run on another thread.
@@ -87,7 +102,7 @@ fn is_banner(hwnd: HWND, titles: &[String], logged: &mut HashSet<String>) -> boo
         return false;
     }
     let title = text(hwnd, false);
-    if title.eq_ignore_ascii_case("Notification Center") || title.eq_ignore_ascii_case("Action Center") {
+    if crate::reply::is_center_title(&title) {
         // Remember it for Reply: normal window searches can't see this window.
         let first = NOTIFICATION_CENTER.swap(hwnd.0 as isize, Ordering::Relaxed) != hwnd.0 as isize;
         if first {
@@ -156,7 +171,7 @@ pub fn set(on: bool, titles: &[String]) {
             restore();
             return;
         }
-        let events = [EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE];
+        let events = [EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED];
         for e in events {
             let h = unsafe { SetWinEventHook(e, e, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
             if !h.is_invalid() {

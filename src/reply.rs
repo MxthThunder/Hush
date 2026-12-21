@@ -17,7 +17,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, IsWindowVisible, PostMessageW, WM_APP};
 
 /// Sent to Hush's main window when a reply finishes: wParam 1 = sent,
-/// 0 = Notification Center was shown instead. lParam = the card's window.
+/// 0 = not sent (the card keeps the text so Enter can retry). lParam = the card's window.
 pub const WM_REPLY_DONE: u32 = WM_APP + 41;
 /// Asks the UI thread to give focus back to a window (wParam).
 pub const WM_RESTORE_FOCUS: u32 = WM_APP + 45;
@@ -27,6 +27,11 @@ const STEP: Duration = Duration::from_millis(25);
 
 fn fail(msg: &str) -> windows::core::Error {
     windows::core::Error::new(windows::Win32::Foundation::E_FAIL, msg)
+}
+
+/// Notification Center's window title (Windows 11 / Windows 10).
+pub(crate) fn is_center_title(t: &str) -> bool {
+    t.eq_ignore_ascii_case("Notification Center") || t.eq_ignore_ascii_case("Action Center")
 }
 
 fn norm(s: &str) -> String {
@@ -138,7 +143,9 @@ impl Ua {
     }
 
     /// The Notification Center flyout, once it's open. The banner hook records
-    /// its window when Windows shows it (ordinary window searches can't see it).
+    /// its window when Windows shows it; the first time after a while it can
+    /// miss that (the window is only uncloaked, or renamed late), so the
+    /// desktop's top-level windows are searched too.
     unsafe fn center(&self) -> Option<IUIAutomationElement> {
         let h = crate::banner::NOTIFICATION_CENTER.load(Ordering::Relaxed);
         if h != 0 {
@@ -150,18 +157,43 @@ impl Ua {
             }
         }
         if let Ok(h) = FindWindowW(None, w!("Notification Center")) {
-            return self.ua.ElementFromHandle(h).ok();
+            if let Ok(el) = self.ua.ElementFromHandle(h) {
+                crate::banner::found_center(h);
+                return Some(el);
+            }
+        }
+        let root = self.ua.GetRootElement().ok()?;
+        let class = self.ua.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("Windows.UI.Core.CoreWindow")).ok()?;
+        let all = root.FindAll(TreeScope_Children, &class).ok()?;
+        for i in 0..all.Length().unwrap_or(0) {
+            let Ok(el) = all.GetElement(i) else { continue };
+            let name = el.CurrentName().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default();
+            if is_center_title(&name) {
+                if let Ok(h) = el.CurrentNativeWindowHandle() {
+                    if !h.0.is_null() {
+                        crate::banner::found_center(h);
+                    }
+                }
+                return Some(el);
+            }
         }
         None
     }
 
+    /// Waits for Notification Center to open. If Windows ignored the first
+    /// request (it sometimes does right after being idle), asks once more.
     unsafe fn wait_center(&self) -> windows::core::Result<IUIAutomationElement> {
         let start = Instant::now();
+        let mut asked_again = false;
         loop {
             if let Some(el) = self.center() {
                 return Ok(el);
             }
-            if start.elapsed() > Duration::from_millis(2500) {
+            if !asked_again && start.elapsed() > Duration::from_millis(1500) {
+                crate::shell_open("ms-actioncenter:", None);
+                asked_again = true;
+            }
+            if start.elapsed() > Duration::from_millis(4500) {
                 return Err(fail("Notification Center didn't open"));
             }
             std::thread::sleep(STEP);
@@ -281,8 +313,9 @@ pub fn send(title: String, body: String, text: String, main: isize, card: isize,
                 true
             }
             Err(e) => {
-                crate::log(&format!("reply: couldn't send directly ({e}); showing Notification Center"));
-                let _ = Ua::new().and_then(|ua| show(&ua, &title, &body, Some(&text)));
+                // Don't throw Notification Center in the user's face: the
+                // card keeps the reply so Enter can try again.
+                crate::log(&format!("reply: couldn't send ({e})"));
                 false
             }
         };

@@ -553,6 +553,8 @@ fn pick_wav(owner: HWND) -> Option<String> {
 
 /// Longest reply that can be typed or pasted into a card.
 const MAX_REPLY: usize = 2000;
+/// Shown on a card when a reply couldn't be sent; the text is kept.
+const NOT_SENT: &str = "Not sent · Enter to try again";
 
 pub const SOUNDS: [&str; 6] = ["off", "soft", "chime", "mail", "pop", "custom"];
 
@@ -925,6 +927,14 @@ impl App {
     /// Emoji arrive as two codes (a UTF-16 surrogate pair) and are joined.
     fn reply_key(&mut self, hwnd: HWND, ch: u32) {
         let Some(i) = self.index_of(hwnd) else { return };
+        if self.cards[i].status == Some(NOT_SENT) {
+            // Any key clears the note; Enter sends again, other keys edit.
+            self.cards[i].status = None;
+            if ch == 0x0d {
+                self.send_reply(i);
+                return;
+            }
+        }
         if self.cards[i].status.is_some() {
             return;
         }
@@ -988,6 +998,9 @@ impl App {
     /// Sends the typed reply through the notification itself, in the background.
     fn send_reply(&mut self, i: usize) {
         let c = &mut self.cards[i];
+        if c.status == Some("Sending…") {
+            return; // already on its way
+        }
         let text = c.draft.clone().unwrap_or_default().trim().to_string();
         if text.is_empty() {
             return;
@@ -1111,7 +1124,7 @@ impl App {
                         c.remaining = 2.5;
                         c.hover = false;
                     }
-                    let done = c.status.is_some_and(|s| s != "Sending…");
+                    let done = c.status.is_some_and(|s| s != "Sending…" && s != NOT_SENT);
                     if (!c.hover || done) && c.draft.is_none() && c.status != Some("Sending…") && c.duration > 0.0 {
                         c.remaining -= dt;
                     }
@@ -2123,16 +2136,16 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| {
                 if let Some(i) = a.index_of(HWND(lp.0 as *mut _)) {
                     let c = &mut a.cards[i];
-                    c.draft = None;
                     if wp.0 == 1 {
+                        c.draft = None;
                         c.status = Some("Sent ✓");
                         c.remaining = c.remaining.min(1.2);
                         c.hover = false;
                     } else {
-                        // Notification Center is showing the reply instead.
-                        c.status = None;
-                        a.dismiss_keep(i);
+                        // Keep what was typed; Enter tries again.
+                        c.status = Some(NOT_SENT);
                     }
+                    a.render(i);
                     a.ensure_timer();
                 }
             });
