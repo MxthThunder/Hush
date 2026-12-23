@@ -1,6 +1,6 @@
 # Hush privacy policy
 
-_Last updated: 21 December 2026 (version 0.3.7)_
+_Last updated: 23 December 2026 (version 1.0.0)_
 
 Hush is a small Windows app that shows your notifications as custom popups.
 
@@ -34,10 +34,29 @@ code is only put on your clipboard when you click it, and Hush marks it so
 Windows keeps it out of clipboard history and the cloud clipboard. If the code
 is still on the clipboard a minute later, Hush clears it.
 
+### What's playing (the island)
+
+If the island is on, Hush reads what Windows already shows in its media
+controls for Spotify, Apple Music, Media Player (and other apps, if you turn
+them on): the song, artist, album cover, length and position. It's used only to
+draw the island and is never saved or sent anywhere. Play, pause, skip, shuffle,
+repeat and seeking are sent to the app through the same Windows controls your
+keyboard's media keys use. Hush never listens to audio.
+
+### Calls
+
+When a notification is an incoming call, the island shows the caller's name
+and picture from that notification. Answer and Decline press the matching
+buttons on the call's own notification, through Windows' accessibility
+interface. Hush never listens to or records calls.
+
 ## What Hush stores
 
 - Notification text is **only shown on screen**. It is never saved to disk
   (unless you create the optional `debug-reply` file to troubleshoot Reply).
+- **History** keeps your last 100 notifications **in memory only**, so you
+  can look back at them. It's never written to disk and is gone when Hush
+  quits. You can clear it, or turn it off, in Customise > History.
 - Your Hush settings (look, position, per-app rules) and the names of apps that
   have sent notifications are saved on your PC in Hush's own data folder.
 - An error log (`hush.log`, kept under 1 MB) may be written in the same folder. It never contains

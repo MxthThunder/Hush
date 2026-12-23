@@ -3,10 +3,12 @@
 **Compact, rounded, customisable popups for Windows notifications.**
 by Freddy Matthew R
 
-Hush replaces Windows' plain notification banners with small pastel cards in the
-corner of your screen, with a custom tray menu and a settings window with live
-preview. It's a single ~700 KB app written in Rust, and it uses very
-little memory. Notification Center still keeps your full notification history.
+Hush replaces Windows' plain notification banners with small pastel cards
+anywhere on your screen, with a custom tray menu and a settings window with
+live preview. Swipe cards away or swipe to reply, keep an eye on your music
+with the **island** at the top of the screen, and find anything you missed in
+**History**. It's a single ~1 MB app written in Rust, and it uses very little
+memory. Notification Center still keeps Windows' own history too.
 
 <p align="center">
   <img src="docs/hush-demo.gif" width="680" alt="A Hush card slides in at the corner of the screen, opens when the mouse hovers over it, and a reply is typed and sent right from the card">
@@ -90,6 +92,8 @@ Click **More info > Run anyway**.
 | Hover | Pauses the timer, **grows the card to show the whole message**, and shows **Reply** and **Open app** buttons |
 | Reply | Opens a reply box right in the card: type, press **Enter** (or Send) and it's sent. Esc cancels, Ctrl+V pastes |
 | Open app / left-click | Opens the app that sent the notification |
+| Swipe right | Closes the card (it shows **✕ Close** as you drag) |
+| Swipe left | Reply (or Copy the code, or the notification's actions) |
 | Copy 482913 | On cards with a one-time code (OTP), copies the code in one click |
 | x / right-click / middle-click | Closes the card |
 | Thin bar | Shows how much time the card has left |
@@ -101,6 +105,8 @@ Click **More info > Run anyway**.
 | **Ctrl+Shift+Alt+X** | Close every card (they stay in Notification Center) |
 | **Ctrl+Shift+Alt+R** | Start typing a reply to the newest chat card |
 | **Ctrl+Shift+Alt+Q** | Pause or resume popups |
+| **Ctrl+Shift+Alt+H** | Open History |
+| **Ctrl+Shift+Alt+N** | Open the island (music controls), even if it had tucked away; press again to close |
 
 Change them under `[shortcuts]` in `hush.toml` (for example
 `quiet = "Win+Shift+H"`), leave one empty to turn it off, or switch them all off
@@ -155,11 +161,56 @@ accent in Windows Settings and the cards change with it, straight away.
   <img src="docs/auto-skin.png" width="620" alt="The Auto skin in light and dark mode, with a blue and a rose accent">
 </p>
 
+## The island: music and calls
+
+A small pill at the top of the screen shows what's playing in **Spotify,
+Apple Music or Media Player** (browsers and other apps too, if you switch them
+on): the cover, the song, and little bars that dance while it plays. The dark
+notch takes on the colour of the album cover.
+
+<p align="center">
+  <img src="docs/island.png" width="420" alt="The island: a small pill with the song at the top of the screen, the open island with play controls, and an incoming call with Answer and Decline">
+</p>
+
+- **Rest the mouse on it** (or press **Ctrl+Shift+Alt+N**) to open it: bigger cover, artist, a progress bar
+  (click to jump, scroll to nudge 10 s), **previous / play-pause / next**, and
+  **shuffle / repeat** when the app offers them. Click the time to switch
+  between length and time left; click the song to open the app.
+- It stays out of your way: the small pill **lets clicks through** to whatever
+  is under it until you rest the mouse on it, it **hides in full-screen** games,
+  videos and presentations, it tucks away a few seconds after you pause, and
+  **✕** hides it until the next song. Cards at the top move down below it.
+- **Calls** from apps that ring through Windows notifications (Teams, Phone
+  Link and others) open the island with the caller's photo and big **Answer**
+  and **Decline** buttons. Hush presses the same buttons on the call's own
+  notification. If it can't, Windows' own call banner comes back, so you can
+  always answer. WhatsApp and Discord ring in their own windows, which Hush
+  leaves alone.
+- Customise > Island turns it on or off, picks the apps, the corner (top left,
+  centre or right), black notch or your skin's colours, and has **Sample song**
+  and **Sample call** buttons to try it.
+
+Hush only reads what Windows already shows in its media controls (the same
+"now playing" box as the volume flyout). It never listens to audio or calls.
+
+## History
+
+Missed a card? Click the **clock** in the tray menu's header (or press
+**Ctrl+Shift+Alt+H**) for your last 100 notifications, newest first, including
+ones that arrived while Hush was paused or in Do not disturb. Click one to open
+its app, or **Copy** its text. History lives **in memory only**: it's never
+written to disk and is gone when Hush quits. Turn it off or clear it in
+Customise > History.
+
+<p align="center">
+  <img src="docs/history.png" width="560" alt="Customise, History tab: recent notifications with their app, time and text">
+</p>
+
 ## Do not disturb
 
 When Windows' **Do not disturb** or a **Focus** session is on (or you're
 presenting or in a full-screen game), Hush stays quiet too. Notifications still
-go to Notification Center. The tray menu shows "Do not disturb is on" while
+go to Notification Center. The tray menu shows "Do not disturb" while
 that's the case. Turn off **Customise > Behaviour > Follow Do not disturb** if
 you want Hush cards anyway.
 
@@ -169,10 +220,12 @@ you want Hush cards anyway.
 
 Click the tray icon for a compact pastel menu:
 
-- **On/off switch** in the header to pause popups
-- **Skin tiles**: a mini card in each skin's own look; one click to switch
-- **Position picker** (9 spots: top, middle or bottom × left, centre or right) and a **Stay** slider
-- Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows**
+- **On/off switch** in the header to pause popups, a **clock** for History and a **pin**
+- **Your 3 favourite skins** (star them in Customise > Skins) and an **All skins** tile
+- **Position picker**: a little desktop. Click one of the 9 spots, or drag the
+  card there. Switch the chip to **Anywhere** to drop it on any spot you like
+- A **Stay** slider
+- Switches for **Hide Windows banners**, **Real app icons**, **Start with Windows** and the **Island**
 - **Sound**: click to cycle Off / Soft / Chime / Mail / Pop / your own file (WAV, MP3, WMA or M4A)
 - **Test**, **Customise** and **Quit**
 - When a newer Hush is out, a strip at the bottom says so; click it to get it
@@ -188,12 +241,14 @@ saved as you go. Click the preview to replay the animation.
 
 | Tab | What you can change |
 |---|---|
-| **Skins** | 10 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono, Auto). **Save current look** makes your own skin |
+| **Skins** | 10 built-in skins (Pastel, Bubblegum, Sky pill, Minimal, Midnight, Glass, Neon, Mint, Mono, Auto). Star up to 3 for the tray menu. **Save current look** makes your own skin |
 | **Look** | Layout (Card, Pill, Minimal, Bubble), font, width, corners, text sizes, message lines, app badge, real app icons, sender photos, time bar, clock, shadow |
 | **Colours** | Background (with opacity), border, text, secondary text, accent palette |
-| **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), speed, how long cards stay (or until closed), cards at once, sound |
+| **Motion** | Entrance animation (Slide, Pop, Fade, Bounce, Drop), which edge cards come in from, speed, how long cards stay (or until closed), cards at once, sound |
 | **Apps** | Per app: its own colour, how long its cards stay, mute it |
-| **Behaviour** | Position (any of 9 spots), edge gap, gap between cards, what clicks do, hide Windows banners, start with Windows, Copy button for codes, keyboard shortcuts, update check |
+| **Behaviour** | Position (9 spots, or anywhere), edge gap, gap between cards, what clicks do, swipe, hide Windows banners, start with Windows, Copy button for codes, keyboard shortcuts, update check |
+| **Island** | Music and calls at the top of the screen: apps, corner, look, when it hides |
+| **History** | Your recent notifications; keep history on or off, clear it |
 | **About** | Edit `hush.toml`, reload, GitHub page, reset to defaults |
 
 ## Skins
@@ -217,6 +272,9 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 - Big pictures inside notifications (like screenshots) aren't shown. Sender
   photos are.
 - The Glass skin is see-through but can't blur what's behind it.
+- The island can't show a call timer: apps don't tell Windows when a call
+  ends. WhatsApp and Discord ring in their own windows, so their calls don't
+  reach the island.
 - If something goes wrong, check `%APPDATA%\Hush\hush.log`.
 
 ## Privacy & safety
@@ -230,7 +288,10 @@ haven't customised can also be listed in `ignore_apps` to hide them.
     sender's picture from the web link the app put in its own notification.
 - It reads notifications only through Windows' official notification access,
   which you switch on and can switch off at any time in Settings.
-- Notification text is never written to disk. `hush.log` only records errors.
+- Notification text is never written to disk. History is kept in memory only.
+  `hush.log` only records errors.
+- The island reads only the song details Windows already shows in its media
+  controls, and sends play / pause / skip like your keyboard's media keys.
 - Full privacy policy: [PRIVACY.md](PRIVACY.md).
 - It needs no admin rights. The only system change is the optional
   **Start with Windows** entry in your own (current user) startup list.
