@@ -510,6 +510,30 @@ impl Gfx {
 
     /// Draws a whole card (window size `w` x `h`, shadow margin included) at
     /// (ox, oy) on top of transform `base`, into a frame that is already begun.
+    /// While a card is being swiped: a soft tint over it and what letting go
+    /// will do ("Close" swiping right, "Reply"/"Copy"/"Open" swiping left).
+    /// `amount` runs from -1 (far enough left) to 1 (far enough right).
+    pub fn draw_swipe_hint(&self, b: &ID2D1SolidColorBrush, cfg: &Config, notif: &Notif, amount: f32, label: &str) {
+        let k = amount.abs().min(1.0);
+        if k < 0.02 {
+            return;
+        }
+        let a = &cfg.appearance;
+        let s = self.px(SHADOW);
+        let cw = self.card_width(cfg);
+        let ch = self.card_height(cfg, notif);
+        let card = rect(s, s, s + cw, s + ch);
+        self.set_transform(&Matrix3x2::identity());
+        let tint = if amount > 0.0 { color(&a.muted) } else { color(&accent_for(cfg, &notif.app)) };
+        self.fill_round(b, card, self.radius(cfg, ch), with_alpha(tint, 0.12 + 0.45 * k));
+        let ready = k >= 1.0;
+        let f = self.fmt(&a.font, self.px(if ready { 14.0 } else { 13.0 }), if ready { 750 } else { 600 }, false, if amount > 0.0 { Align::Left } else { Align::Right }, true);
+        let inset = self.px(16.0);
+        let r = if amount > 0.0 { rect(card.left + inset, card.top, card.right, card.bottom) } else { rect(card.left, card.top, card.right - inset, card.bottom) };
+        let text = if amount > 0.0 { format!("\u{2715}  {label}") } else { format!("{label}  \u{2190}") };
+        self.text(b, &text, &f, r, with_alpha(color(&a.text), 0.35 + 0.65 * k));
+    }
+
     pub fn draw_card(&self, b: &ID2D1SolidColorBrush, cfg: &Config, st: &DrawState, ox: f32, oy: f32, base: &Matrix3x2) {
         let a = &cfg.appearance;
         let layout = self.layout(cfg);
@@ -534,7 +558,7 @@ impl Gfx {
         }
 
         // bubble tail, drawn before the body so the body covers its base
-        let (col, row) = crate::config::pos_grid(&cfg.behavior.position);
+        let (col, row) = cfg.behavior.grid();
         let bottom = row != 0;
         let right = col != 0;
         let tail = if layout == "bubble" {

@@ -282,7 +282,7 @@ fn is_safe_local(path: &std::path::Path) -> bool {
 
 /// Decodes any image Windows can read (PNG, JPEG, WebP, GIF, BMP…) into a
 /// square, centre-cropped SIZE x SIZE picture.
-fn decode(stream: &IRandomAccessStream) -> windows::core::Result<Icon> {
+pub(crate) fn decode(stream: &IRandomAccessStream) -> windows::core::Result<Icon> {
     let dec = BitmapDecoder::CreateAsync(stream)?.join()?;
     let (w, h) = (dec.OrientedPixelWidth()?, dec.OrientedPixelHeight()?);
     if w == 0 || h == 0 || w > 8000 || h > 8000 {

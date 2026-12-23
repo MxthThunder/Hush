@@ -17,18 +17,20 @@ pub const M: f32 = 18.0;
 pub const W: f32 = 840.0;
 pub const H: f32 = 570.0;
 
-const TABS: [(&str, &str); 7] = [
+const TABS: [(&str, &str); 9] = [
     ("Skins", "Pick a ready-made look or save your own"),
     ("Look", "Shape, size and type of the cards"),
     ("Colours", "Every colour, plus the accent palette"),
     ("Motion", "How cards arrive, how long they stay, sound"),
     ("Apps", "Colours, timing and mute for each app"),
     ("Behaviour", "Where cards appear and what clicks do"),
+    ("Island", "Calls and music at the top of the screen"),
+    ("History", "Recent notifications, newest first"),
     ("About", "Version, files and links"),
 ];
 
 fn tab_colour(i: usize) -> &'static str {
-    ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df", "#c9e7f5", "#e5d4f2"][i % 7]
+    ["#f7b9d3", "#d1c3eb", "#bfe3f8", "#dab9d6", "#fdd0df", "#c9e7f5", "#f3dff2", "#bfe3f8", "#e5d4f2"][i % 9]
 }
 
 struct Frame {
@@ -75,12 +77,12 @@ fn build(app: &App, st: &SettingsState, ui: &mut Ui) -> Frame {
     // content
     let cx = ox + 208.0;
     let cw = 340.0;
-    let (title, desc) = TABS[st.tab as usize % 7];
+    let (title, desc) = TABS[st.tab as usize % 9];
     ui.text(title, cx, oy + 62.0, cw, 28.0, 20.0, 700, t.ink, Align::Left);
     ui.text(desc, cx, oy + 90.0, cw, 18.0, 11.5, 400, t.muted, Align::Left);
     let view = rect(cx - 8.0, oy + 116.0, cx + cw + 8.0, oy + H - 14.0);
     let view_h = view.bottom - view.top;
-    let scroll = st.scroll[st.tab as usize % 8].min((st.content_h - view_h).max(0.0));
+    let scroll = st.scroll[st.tab as usize % 9].min((st.content_h - view_h).max(0.0));
     let scroll = ui.ease("scroll", scroll);
     ui.begin_clip(view);
     let top = view.top + 6.0 - scroll;
@@ -92,6 +94,8 @@ fn build(app: &App, st: &SettingsState, ui: &mut Ui) -> Frame {
         3 => tab_motion(app, ui, cx, top, cw),
         4 => tab_apps(app, ui, cx, top, cw, &mut hover_app),
         5 => tab_behaviour(app, ui, cx, top, cw),
+        6 => tab_island(app, ui, cx, top, cw),
+        7 => tab_history(app, ui, cx, top, cw),
         _ => tab_about(app, ui, cx, top, cw),
     };
     ui.end_clip();
@@ -137,7 +141,7 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     let ch_px = ui.g.card_height(cfg, &notif) + ui.g.px(SHADOW) * 2.0;
     let f = ((w - 16.0) / (cw_px / s)).min(1.0);
     let (cw_l, ch_l) = (cw_px / s * f, ch_px / s * f);
-    let (col, row) = crate::config::pos_grid(&cfg.behavior.position);
+    let (col, row) = cfg.behavior.grid();
     let m = (cfg.behavior.margin * f).min(20.0);
     let px0 = match col {
         0 => x + 8.0 + m * 0.5,
@@ -183,7 +187,7 @@ fn preview(app: &App, st: &SettingsState, ui: &mut Ui, x: f32, y: f32, w: f32, h
     ui.g.fade.set(alpha);
     let base = Matrix3x2::scale(f / s, f / s) * Matrix3x2::translation(px0, py0) * ui.base;
     let ds = DrawState { notif: &notif, time: "now", hover, close_hover: false, progress: prog, zoom, button_hover: -1, draft: None, caret: false, status: None, otp: None };
-    let (ax, ay) = crate::config::anim_offset(&cfg.behavior.position, dx, dy);
+    let (ax, ay) = crate::config::anim_offset(&cfg.behavior, &cfg.effects.from, dx, dy);
     ui.g.draw_card(&ui.b, cfg, &ds, ax * s, ay * s, &base);
     ui.g.fade.set(1.0);
     ui.g.set_transform(&ui.base);
@@ -197,7 +201,11 @@ fn tab_skins(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     let bw = (w - 10.0) / 2.0;
     ui.button("Save current look", Act::SaveSkin, x, y, bw, 36.0, 1);
     ui.button("Open skins folder", Act::OpenSkins, x + bw + 10.0, y, bw, 36.0, 0);
-    y += 50.0;
+    y += 46.0;
+    let nfav = app.cfg.favorite_skins.iter().filter(|f| app.skins.iter().any(|s| &s.name == *f)).count();
+    let hint = format!("\u{2605} Star up to {} favourites for the tray menu · {nfav} of {} starred", crate::config::MAX_FAVORITES, crate::config::MAX_FAVORITES);
+    ui.text(&hint, x, y, w, 18.0, 11.0, 600, ui.t.muted, Align::Left);
+    y += 26.0;
     let tw = (w - 12.0) / 2.0;
     let th = 104.0;
     let s = ui.g.scale;
@@ -234,6 +242,18 @@ fn tab_skins(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let tag = if sk.builtin { cap(&sk.look.layout) } else { "yours".into() };
         ui.text(&tag, tx + 12.0, ty + th - 28.0, tw - 24.0, 22.0, 10.5, 500, with_alpha(ink, 0.6), Align::Right);
         ui.hit(r, Act::Skin(i));
+        // star: always shown on favourites, on hover for the rest
+        let fav = app.cfg.favorite_skins.iter().any(|f| f == &sk.name);
+        let star = rect(tx + 6.0, ty + 6.0, tx + 32.0, ty + 30.0);
+        let sh = ui.hot(&star);
+        let sk_ease = ui.ease(&format!("star:{i}"), if fav || hot { 1.0 } else { 0.0 });
+        if sk_ease > 0.01 {
+            let fill = if fav { mix(color("#f7b9d3"), color("#dab9d6"), if sh { 0.5 } else { 0.0 }) } else { mix(ui.t.surface, color("#f3dff2"), if sh { 1.0 } else { 0.3 }) };
+            ui.boxr(star, 12.0, with_alpha(fill, sk_ease), Some(with_alpha(ui.t.mauve, 0.8 * sk_ease)));
+            let glyph = if fav { "\u{2605}" } else { "\u{2606}" };
+            ui.text(glyph, star.left, star.top, 26.0, 24.0, 13.0, 700, with_alpha(ui.t.ink, sk_ease), Align::Center);
+            ui.hit(star, Act::FavSkin(i));
+        }
         if !sk.builtin && hot {
             ui.button("✕", Act::DeleteSkin(i), tx + tw - 30.0, ty + 6.0, 24.0, 22.0, 2);
         }
@@ -367,6 +387,11 @@ fn tab_motion(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     let sel = anims.iter().position(|a| *a == e.animation).unwrap_or(0);
     ui.segmented("anim", &["Slide", "Pop", "Fade", "Bounce", "Drop"], sel, x, y + 20.0, w, |i| Act::Anim(i as u8));
     y += 66.0;
+    ui.section("Come in from", x, y, w);
+    let froms = ["auto", "top", "bottom", "left", "right"];
+    let sel = froms.iter().position(|f| *f == e.from).unwrap_or(0);
+    ui.segmented("from", &["Nearest edge", "Top", "Bottom", "Left", "Right"], sel, x, y + 20.0, w, |i| Act::From(i as u8));
+    y += 66.0;
     for (n, label) in [(Num::Speed, "Animation speed"), (Num::Duration, "Stay on screen"), (Num::MaxVisible, "Cards at once")] {
         ui.slider(n, label, &num_label(&app.cfg, n), num_frac(&app.cfg, n), x, y, w);
         y += 48.0;
@@ -465,7 +490,7 @@ fn tab_apps(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32, hover_app: &mut 
 
 fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.section("Where cards appear", x, y, w);
-    ui.position_picker(&app.cfg.behavior.position, x, y + 22.0, 140.0, 92.0);
+    ui.position_picker("set", &app.cfg.behavior, app.pos_drag, x, y + 22.0, 140.0, 92.0);
     ui.text(&crate::config::pos_label(&app.cfg.behavior.position), x, y + 116.0, 140.0, 16.0, 11.0, 600, ui.t.muted, Align::Center);
     let sx = x + 156.0;
     let sw = w - 156.0;
@@ -497,7 +522,7 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.section("Extras", x, y, w);
     y += 22.0;
     let sc = &app.cfg.shortcuts;
-    let set: Vec<(&String, &str)> = [(&sc.dismiss_all, "close all"), (&sc.reply_latest, "reply"), (&sc.quiet, "pause")].into_iter().filter(|(k, _)| !k.trim().is_empty()).collect();
+    let set: Vec<(&String, &str)> = [(&sc.dismiss_all, "close all"), (&sc.reply_latest, "reply"), (&sc.quiet, "pause"), (&sc.history, "history"), (&sc.island, "island")].into_iter().filter(|(k, _)| !k.trim().is_empty()).collect();
     // "Ctrl+Shift+Alt + X close all · R reply · Q pause" when they share the modifiers
     let split = |k: &str| k.rsplit_once('+').map(|(m, key)| (m.trim().to_string(), key.trim().to_string()));
     let parts: Vec<_> = set.iter().filter_map(|(k, _)| split(k)).collect();
@@ -507,6 +532,8 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         set.iter().map(|(k, what)| format!("{k} {what}")).collect::<Vec<_>>().join(" · ")
     };
     let mut rows = vec![
+        ("Swipe cards", "Swipe right to close, left to reply (or Copy / Actions)".to_string(), Flag::Swipe),
+        ("Place cards anywhere", "Drop the card anywhere in the position picker, not just the 9 spots".to_string(), Flag::FreePlace),
         ("Copy button for codes", "Cards with a one-time code (OTP) get a Copy button".to_string(), Flag::OtpCopy),
         ("Keyboard shortcuts", keys, Flag::Shortcuts),
     ];
@@ -518,6 +545,113 @@ fn tab_behaviour(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         y += 54.0;
     }
     y
+}
+
+fn tab_island(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+    let c = &app.cfg.island;
+    ui.toggle_row("Island", "Clicks pass through it until you rest the mouse on it", Flag::Island, c.enabled, x, y, w, 48.0);
+    y += 56.0;
+    ui.toggle_row("Calls", "WhatsApp, Teams, Phone Link\u{2026} ring here with Answer and Decline", Flag::IslandCalls, c.calls, x, y, w, 48.0);
+    y += 58.0;
+    let bw = (w - 10.0) / 2.0;
+    ui.button("Sample song", Act::IslandSample, x, y, bw, 34.0, 1);
+    ui.button("Sample call", Act::IslandSampleCall, x + bw + 10.0, y, bw, 34.0, 1);
+    y += 44.0;
+    let pos = ["top-left", "top-center", "top-right"].iter().position(|p| *p == c.position).unwrap_or(1);
+    ui.segmented("island-pos", &["Top left", "Top centre", "Top right"], pos, x, y, w, |i| Act::IslandPos(i as u8));
+    y += 48.0;
+    ui.section("Music from", x, y, w);
+    y += 22.0;
+    for (label, hint, f, on) in [
+        ("Spotify", "", Flag::IslandSpotify, c.spotify),
+        ("Apple Music", "", Flag::IslandApple, c.apple_music),
+        ("Media Player", "Windows' own music and video player", Flag::IslandPlayer, c.media_player),
+        ("Browsers and other apps", "YouTube in a browser, VLC and anything else Windows can see", Flag::IslandOther, c.other_players),
+    ] {
+        ui.toggle_row(label, hint, f, on, x, y, w, 44.0);
+        y += 50.0;
+    }
+    y += 4.0;
+    ui.section("Look and manners", x, y, w);
+    y += 22.0;
+    for (label, hint, f, on) in [
+        ("Album art", "", Flag::IslandArt, c.show_art),
+        ("Black notch", "Off: the island uses your skin's colours", Flag::IslandDark, c.dark),
+        ("Hide in full screen", "Games, videos and presentations", Flag::IslandFullscreen, c.hide_fullscreen),
+    ] {
+        ui.toggle_row(label, hint, f, on, x, y, w, 44.0);
+        y += 50.0;
+    }
+    ui.slider(Num::IslandHide, "Tuck away after pausing", &num_label(&app.cfg, Num::IslandHide), num_frac(&app.cfg, Num::IslandHide), x, y + 4.0, w);
+    y += 54.0;
+    ui.wrap_text(
+        "Music: rest the mouse on the island to open it, then play, pause, skip, or click the bar to jump. \u{2715} hides it until the next song. Calls: \u{2715} brings back Windows' own call banner. Hush only reads what Windows already shows; it never listens to audio or calls.",
+        x,
+        y,
+        w,
+        56.0,
+        10.5,
+        ui.t.muted,
+    );
+    y + 60.0
+}
+
+fn tab_history(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+    let on = app.cfg.behavior.keep_history;
+    ui.toggle_row("Keep history", "Only in memory: it's gone when Hush quits", Flag::KeepHistory, on, x, y, w, 48.0);
+    y += 56.0;
+    let n = app.history.len();
+    let sc = &app.cfg.shortcuts;
+    let line = if !on {
+        "History is off.".to_string()
+    } else if n == 0 {
+        "Nothing yet. Notifications show up here as they arrive.".to_string()
+    } else if sc.enabled && !sc.history.trim().is_empty() {
+        format!("{n} notification{} · {} opens this", if n == 1 { "" } else { "s" }, sc.history)
+    } else {
+        format!("{n} notification{}", if n == 1 { "" } else { "s" })
+    };
+    ui.text(&line, x, y, w - 110.0, 30.0, 11.0, 600, ui.t.muted, Align::Left);
+    if n > 0 {
+        ui.button("Clear all", Act::HistoryClear, x + w - 100.0, y, 100.0, 30.0, 2);
+    }
+    y += 40.0;
+    for (i, h) in app.history.iter().enumerate() {
+        let rh = 72.0;
+        let r = rect(x, y, x + w, y + rh);
+        let hot = ui.hot(&r);
+        let k = ui.ease(&format!("hist:{i}"), if hot { 1.0 } else { 0.0 });
+        ui.boxr(r, 14.0, mix(ui.t.surface, ui.t.lav, 0.25 + 0.5 * k), Some(ui.t.line));
+        // app picture
+        let ic = rect(x + 12.0, y + 14.0, x + 44.0, y + 46.0);
+        match &h.icon {
+            Some(icon) => ui.g.picture(icon, ic, if icon.opaque { 9.0 } else { 0.0 }, 1.0),
+            None => {
+                ui.boxr(ic, 9.0, color("#f7b9d3"), None);
+                let initial: String = h.app.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                ui.text(&initial, ic.left, ic.top, 32.0, 32.0, 14.0, 700, ui.t.ink, Align::Center);
+            }
+        }
+        let tx = x + 56.0;
+        let tw = w - 56.0 - 12.0;
+        let meta = if h.quiet { format!("{} · {} · while quiet", h.app, h.time) } else { format!("{} · {}", h.app, h.time) };
+        ui.text(&meta, tx, y + 8.0, tw, 16.0, 10.0, 600, ui.t.muted, Align::Left);
+        ui.text(&h.title, tx, y + 24.0, tw - if hot { 66.0 } else { 0.0 }, 18.0, 12.5, 650, ui.t.ink, Align::Left);
+        if !h.body.is_empty() {
+            let body: String = h.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("  ");
+            ui.text(&body, tx, y + 44.0, tw, 18.0, 11.0, 500, ui.t.muted, Align::Left);
+        }
+        ui.hit(r, Act::HistoryOpen(i));
+        if hot {
+            ui.button("Copy", Act::HistoryCopy(i), x + w - 70.0, y + 22.0, 58.0, 26.0, 0);
+        }
+        y += rh + 8.0;
+    }
+    if n > 0 {
+        ui.wrap_text("Click one to open its app. Copy puts its text on the clipboard.", x, y, w, 30.0, 10.5, ui.t.muted);
+        y += 30.0;
+    }
+    y + 6.0
 }
 
 fn tab_about(_app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
@@ -572,7 +706,7 @@ impl App {
         self.settings = Some(SettingsState {
             ps: PanelState::new(panel),
             tab: 0,
-            scroll: [0.0; 8],
+            scroll: [0.0; 9],
             content_h: 0.0,
             preview_start: Instant::now(),
             preview_app: None,
@@ -609,7 +743,7 @@ impl App {
         if let Some(f) = frame {
             st.content_h = f.content_h;
             let max = (f.content_h - f.view_h).max(0.0);
-            let t = st.tab as usize % 8;
+            let t = st.tab as usize % 9;
             if st.scroll[t] > max {
                 st.scroll[t] = max;
             }
@@ -674,8 +808,17 @@ pub fn screenshots(app: &mut App, dir: &str) {
     }
     app.menu_pinned = false;
     app.menu = None;
+    // a few made-up notifications for the History tab
+    for (a, t, b, tm, q) in [
+        ("WhatsApp", "Lianna", "On my way, 10 mins! Saving you a seat", "14:52", false),
+        ("Outlook", "Weekly review moved to Friday", "Same room, 11:00. Bring the slides", "14:31", true),
+        ("Teams", "Matthew", "Can you check the build before the demo?", "13:58", false),
+        ("Messages", "SBI", "704215 is your OTP for login. Do not share it with anyone", "13:40", false),
+    ] {
+        app.history.push_back(crate::Hist { app: a.into(), aumid: String::new(), title: t.into(), body: b.into(), time: tm.into(), icon: None, quiet: q });
+    }
     app.open_settings();
-    for tab in 0..7u8 {
+    for tab in 0..9u8 {
         if let Some(s) = app.settings.as_mut() {
             s.tab = tab;
             s.ps.opened = Instant::now() - std::time::Duration::from_secs(2);
@@ -687,6 +830,19 @@ pub fn screenshots(app: &mut App, dir: &str) {
         if let Some(s) = &app.settings {
             write_bmp(&format!("{dir}/settings-{tab}.bmp"), s.ps.panel.w, s.ps.panel.h, s.ps.panel.pixels());
         }
+    }
+    // the island: small, open, and a ringing call
+    if let Some(mut is) = crate::island::Island::new(&app.gfx) {
+        is.show_sample();
+        let cfg = app.cfg.clone();
+        for (name, open) in [("island-small", 0.0), ("island-open", 1.0)] {
+            let (w, h, px) = is.shot(&app.gfx, &cfg, open);
+            write_bmp(&format!("{dir}/{name}.bmp"), w, h, &px);
+        }
+        is.show_sample_call();
+        let (w, h, px) = is.shot(&app.gfx, &cfg, 1.0);
+        write_bmp(&format!("{dir}/island-call.bmp"), w, h, &px);
+        is.destroy();
     }
     // a card in every skin
     let skins = app.skins.clone();

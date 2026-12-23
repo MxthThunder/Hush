@@ -12,6 +12,8 @@ use crate::config::Shortcuts;
 pub const DISMISS_ALL: i32 = 1;
 pub const REPLY_LATEST: i32 = 2;
 pub const QUIET: i32 = 3;
+pub const HISTORY: i32 = 4;
+pub const ISLAND: i32 = 5;
 
 /// "Ctrl+Shift+Alt+X" -> (modifiers, virtual key). Needs at least one modifier.
 pub fn parse(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
@@ -76,7 +78,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 /// (Re-)registers the shortcuts on `main` if they changed. Returns the ones
 /// that couldn't be used (bad text, or another app already owns the keys).
 pub fn apply(main: HWND, s: &Shortcuts) -> Vec<String> {
-    let sig = format!("{}|{}|{}|{}", s.enabled, s.dismiss_all, s.reply_latest, s.quiet);
+    let sig = format!("{}|{}|{}|{}|{}|{}", s.enabled, s.dismiss_all, s.reply_latest, s.quiet, s.history, s.island);
     let Ok(mut last) = LAST.lock() else { return vec![] };
     if *last == sig {
         return vec![];
@@ -84,13 +86,13 @@ pub fn apply(main: HWND, s: &Shortcuts) -> Vec<String> {
     *last = sig;
     let mut failed = vec![];
     unsafe {
-        for id in [DISMISS_ALL, REPLY_LATEST, QUIET] {
+        for id in [DISMISS_ALL, REPLY_LATEST, QUIET, HISTORY, ISLAND] {
             let _ = UnregisterHotKey(Some(main), id);
         }
         if !s.enabled {
             return failed;
         }
-        for (id, spec) in [(DISMISS_ALL, &s.dismiss_all), (REPLY_LATEST, &s.reply_latest), (QUIET, &s.quiet)] {
+        for (id, spec) in [(DISMISS_ALL, &s.dismiss_all), (REPLY_LATEST, &s.reply_latest), (QUIET, &s.quiet), (HISTORY, &s.history), (ISLAND, &s.island)] {
             if spec.trim().is_empty() {
                 continue;
             }

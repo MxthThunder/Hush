@@ -61,7 +61,14 @@ pub(crate) fn pick_strict(names: &[String], title: &str, body: &str) -> Option<u
         _ if b.is_empty() => None,
         _ => {
             let both: Vec<usize> = by_title.iter().copied().filter(|&i| norm(&names[i]).contains(&b)).collect();
-            (both.len() == 1).then(|| both[0])
+            match both.len() {
+                0 => None,
+                1 => Some(both[0]),
+                // The same message twice (some apps post it twice): both are
+                // the same chat, so the newest (listed first) is safe.
+                _ if both.iter().all(|&i| norm(&names[i]) == norm(&names[both[0]])) => Some(both[0]),
+                _ => None,
+            }
         }
     }
 }
@@ -290,6 +297,70 @@ unsafe fn invoke(el: &IUIAutomationElement) -> bool {
     el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|p| p.Invoke()).is_ok()
 }
 
+/// Posted to the main window when Answer / Decline was pressed:
+/// wParam 1 = done, 0 = couldn't.
+pub const WM_CALL_DONE: u32 = WM_APP + 48;
+
+/// What a call button is called in different apps (lower case).
+fn is_answer(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["accept", "answer", "pick up", "join"].iter().any(|k| n.contains(k)) && !is_decline(name)
+}
+
+fn is_decline(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["decline", "reject", "ignore", "hang up", "end call", "dismiss"].iter().any(|k| n.contains(k))
+}
+
+/// Presses Answer (or Decline) on an incoming call. The call's own banner is
+/// tried first (Hush keeps it off-screen, so nothing flashes); if it's gone,
+/// the call is looked for in Notification Center, kept off-screen as well.
+pub fn call_button(title: String, body: String, answer: bool, main: isize) {
+    std::thread::spawn(move || unsafe {
+        let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        let _com = crate::ComGuard::mta();
+        let ok = Ua::new().map(|ua| press_call(&ua, &title, &body, answer)).unwrap_or(false);
+        crate::log(&format!("call: {} {}", if answer { "answer" } else { "decline" }, if ok { "pressed" } else { "button not found" }));
+        let _ = PostMessageW(Some(HWND(main as *mut _)), WM_CALL_DONE, WPARAM(ok as usize), LPARAM(answer as isize));
+    });
+}
+
+unsafe fn press_call(ua: &Ua, title: &str, body: &str, answer: bool) -> bool {
+    let want = |n: &str| if answer { is_answer(n) } else { is_decline(n) };
+    let Ok(buttons) = ua.cond_type(UIA_ButtonControlTypeId) else { return false };
+    // 1. the banner(s) Hush hid, then any banner still on screen
+    let mut windows: Vec<HWND> = crate::banner::hidden_banners().into_iter().map(|h| HWND(h as *mut _)).collect();
+    if let Ok(h) = FindWindowW(None, w!("New notification")) {
+        windows.push(h);
+    }
+    for h in windows {
+        let Ok(root) = ua.ua.ElementFromHandle(h) else { continue };
+        let found = ua.find(&root, &buttons);
+        crate::log(&format!("call: banner buttons: {}", found.iter().map(|(_, n, _)| n.as_str()).collect::<Vec<_>>().join(" | ")));
+        if let Some((el, _, _)) = found.iter().find(|(_, n, _)| want(n)) {
+            if invoke(el) {
+                return true;
+            }
+        }
+    }
+    // 2. Notification Center, off-screen like a reply
+    let silent = Silent::on();
+    crate::shell_open("ms-actioncenter:", None);
+    let mut ok = false;
+    if let Ok(root) = ua.wait_center() {
+        if let Ok(target) = ua.target(&root, title, body, false) {
+            let _ = expand(&target);
+            std::thread::sleep(Duration::from_millis(150));
+            if let Some((el, _, _)) = ua.find(&target, &buttons).into_iter().find(|(_, n, _)| want(n)) {
+                ok = invoke(&el);
+            }
+        }
+    }
+    close_center();
+    drop(silent);
+    ok
+}
+
 /// Sends `text` as a reply to the notification with this title and text,
 /// without showing anything. `back_to` is the window to give focus back to.
 pub fn send(title: String, body: String, text: String, main: isize, card: isize, back_to: isize) {
@@ -305,7 +376,9 @@ pub fn send(title: String, body: String, text: String, main: isize, card: isize,
         if back_to != 0 {
             let _ = PostMessageW(Some(HWND(main as *mut _)), WM_RESTORE_FOCUS, WPARAM(back_to as usize), LPARAM(0));
         }
-        std::thread::sleep(Duration::from_millis(120));
+        // Keep it hidden until it has really closed, so it can never pop
+        // into view afterwards (it did when a reply failed).
+        close_center();
         drop(silent);
         let ok = match r {
             Ok(()) => {
@@ -321,6 +394,32 @@ pub fn send(title: String, body: String, text: String, main: isize, card: isize,
         };
         let _ = PostMessageW(Some(HWND(main as *mut _)), WM_REPLY_DONE, WPARAM(ok as usize), LPARAM(card));
     });
+}
+
+/// Waits for Notification Center to close after a reply; if it's still the
+/// active window after a moment, presses Escape on it (only on it).
+unsafe fn close_center() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let nc = HWND(crate::banner::NOTIFICATION_CENTER.load(Ordering::Relaxed) as *mut _);
+    let is_open = || !nc.0.is_null() && IsWindowVisible(nc).as_bool() && windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == nc;
+    let start = Instant::now();
+    let mut pressed = false;
+    while start.elapsed() < Duration::from_millis(1500) {
+        if !is_open() {
+            break;
+        }
+        if !pressed && start.elapsed() > Duration::from_millis(400) {
+            pressed = true;
+            let key = |flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_ESCAPE, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+            };
+            SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // a beat for the closing animation, still off-screen
+    std::thread::sleep(Duration::from_millis(150));
 }
 
 unsafe fn send_inner(ua: &Ua, title: &str, body: &str, text: &str) -> windows::core::Result<()> {
@@ -423,7 +522,19 @@ unsafe fn debug_dump(ua: &Ua, root: &IUIAutomationElement) {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_loose, pick_strict};
+    use super::{is_answer, is_decline, pick_loose, pick_strict};
+
+    #[test]
+    fn call_buttons_by_name() {
+        for n in ["Accept", "Answer", "Accept video", "Accept audio", "Join call"] {
+            assert!(is_answer(n), "{n}");
+        }
+        for n in ["Decline", "Reject", "Ignore", "Hang up"] {
+            assert!(is_decline(n), "{n}");
+            assert!(!is_answer(n), "{n}");
+        }
+    }
+
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -439,6 +550,16 @@ mod tests {
         // "Momo" is someone else
         let momo = v(&["Momo. hey. . Received at 14:00"]);
         assert_eq!(pick_strict(&momo, "Mom", "hey"), None);
+    }
+
+    #[test]
+    fn strict_takes_the_newest_of_an_exact_repeat() {
+        // WhatsApp sometimes posts the same message twice: same chat either way
+        let nc = v(&["Matthew. Hello. . Received at 14:16", "Matthew. Hello. . Received at 14:16"]);
+        assert_eq!(pick_strict(&nc, "Matthew", "Hello"), Some(0));
+        // but two different messages that both contain the text stay ambiguous
+        let nc = v(&["Matthew. Hello. . Received at 14:16", "Matthew. Hello there. . Received at 14:17"]);
+        assert_eq!(pick_strict(&nc, "Matthew", "Hello"), None);
     }
 
     #[test]

@@ -12,22 +12,36 @@ use crate::{flag_get, num_frac, num_label, App, PanelState};
 /// shadow margin around the panel (logical px)
 pub const M: f32 = 16.0;
 pub const W: f32 = 304.0;
+/// height of the position picker in the menu
+const PICKER_H: f32 = 116.0;
+/// how much taller the position section is than the old side-by-side one
+const PICKER_EXTRA: f32 = PICKER_H + 100.0 - 98.0;
 /// menu height without the skin grid
-const BASE_H: f32 = 472.0;
-/// skin tiles per row, and the most rows the menu shows
+const BASE_H: f32 = 472.0 + 44.0 + PICKER_EXTRA;
+/// one row: 3 favourite skins and an "All skins" tile
 const COLS: usize = 4;
-const MAX_ROWS: usize = 3;
-const TILE_H: f32 = 42.0;
+const TILE_H: f32 = 50.0;
 const TILE_GAP: f32 = 8.0;
 
-/// Rows of skin tiles for this many skins.
-pub fn skin_rows(n: usize) -> usize {
-    n.div_ceil(COLS).clamp(1, MAX_ROWS)
+/// The menu always shows one row of skins now.
+pub fn skin_rows(_n: usize) -> usize {
+    1
 }
 
 /// Menu height for this many rows of skin tiles.
 pub fn height(rows: usize) -> f32 {
     BASE_H + rows as f32 * (TILE_H + TILE_GAP)
+}
+
+/// The starred skins that still exist, in the order they were starred.
+/// With none starred (or all deleted) the first few skins stand in.
+pub fn favorite_indices(app: &App) -> Vec<usize> {
+    let mut v: Vec<usize> = app.cfg.favorite_skins.iter().filter_map(|f| app.skins.iter().position(|s| &s.name == f)).collect();
+    if v.is_empty() {
+        v = (0..app.skins.len().min(crate::config::MAX_FAVORITES)).collect();
+    }
+    v.truncate(crate::config::MAX_FAVORITES);
+    v
 }
 
 pub fn build(app: &App, ui: &mut Ui) {
@@ -48,74 +62,88 @@ pub fn build(app: &App, ui: &mut Ui) {
     let sub = if app.paused {
         "Paused".to_string()
     } else if app.cfg.behavior.follow_do_not_disturb && crate::quiet::active() {
-        "Do not disturb is on".to_string()
+        "Do not disturb".to_string()
     } else if app.shown_today == 1 {
         "1 popup so far".to_string()
     } else {
         format!("{} popups so far", app.shown_today)
     };
-    ui.text(&sub, ox + 70.0, oy + 42.0, 110.0, 18.0, 11.0, 500, t.muted, Align::Left);
+    ui.text(&sub, ox + 70.0, oy + 42.0, 88.0, 18.0, 11.0, 500, t.muted, Align::Left);
     // pin: keeps the menu open as a little floating panel
     let pin = rect(ox + W - 108.0, oy + 26.0, ox + W - 78.0, oy + 56.0);
     pin_button(ui, pin, app.menu_pinned);
     ui.hit(pin, Act::Pin);
+    // history: recent notifications
+    let hist = rect(pin.left - 36.0, pin.top, pin.left - 6.0, pin.bottom);
+    history_button(ui, hist, app.history.len());
+    ui.hit(hist, Act::OpenHistory);
     let sw = rect(ox + W - 66.0, oy + 30.0, ox + W - 26.0, oy + 52.0);
     ui.switch("menu:on", sw.left, sw.top, !app.paused);
     ui.hit(rect(sw.left - 6.0, sw.top - 6.0, sw.right + 6.0, sw.bottom + 6.0), Act::Toggle(Flag::Enabled));
 
-    // skins: a grid of little preview cards, one per skin
+    // skins: your 3 starred favourites, big enough to tell apart, then a
+    // tile that opens every skin in Customise
     let mut y = oy + 88.0;
     ui.section("Skin", ox + 18.0, y, 100.0);
-    let n = app.skins.len();
-    let slots = rows * COLS;
-    // more skins than fit: the last tile becomes "+N more" and opens Customise
-    let shown = if n > slots { slots - 1 } else { n };
+    let favs = favorite_indices(app);
     let tw = (W - 36.0 - TILE_GAP * (COLS as f32 - 1.0)) / COLS as f32;
     let mut label = app.cfg.skin.clone();
-    for i in 0..shown.min(n) {
+    for (slot, &i) in favs.iter().enumerate() {
         let sk = &app.skins[i];
-        let (col, row) = ((i % COLS) as f32, (i / COLS) as f32);
-        let x = ox + 18.0 + col * (tw + TILE_GAP);
-        let ty = y + 24.0 + row * (TILE_H + TILE_GAP);
-        let r = rect(x, ty, x + tw, ty + TILE_H);
+        let x = ox + 18.0 + slot as f32 * (tw + TILE_GAP);
+        let r = rect(x, y + 24.0, x + tw, y + 24.0 + TILE_H);
         if ui.hot(&r) {
             label = sk.name.clone();
         }
         skin_tile(ui, sk, r, sk.name == app.cfg.skin);
         ui.hit(r, Act::Skin(i));
     }
-    if n > slots {
-        let i = slots - 1;
-        let (col, row) = ((i % COLS) as f32, (i / COLS) as f32);
-        let x = ox + 18.0 + col * (tw + TILE_GAP);
-        let ty = y + 24.0 + row * (TILE_H + TILE_GAP);
-        let r = rect(x, ty, x + tw, ty + TILE_H);
-        let g = ui.ease("menu:more", if ui.hot(&r) { 1.0 } else { 0.0 });
-        ui.boxr(r, 11.0, mix(t.surface, t.lav, 0.4 + g * 0.6), Some(with_alpha(t.mauve, 0.7)));
-        ui.text(&format!("+{} more", n - shown), r.left, r.top, tw, TILE_H, 11.0, 650, t.ink, Align::Center);
-        if g > 0.5 {
-            label = "Open Customise > Skins".into();
-        }
-        ui.hit(r, Act::OpenSettings);
+    // "All skins" sits in the last column, whatever the number of favourites
+    let x = ox + 18.0 + (COLS as f32 - 1.0) * (tw + TILE_GAP);
+    let r = rect(x, y + 24.0, x + tw, y + 24.0 + TILE_H);
+    let g = ui.ease("menu:more", if ui.hot(&r) { 1.0 } else { 0.0 });
+    ui.boxr(r, 11.0, mix(t.surface, t.lav, 0.35 + g * 0.65), Some(with_alpha(t.mauve, 0.7)));
+    // a tiny 2x2 grid icon above the words
+    let (cx, cy) = ((r.left + r.right) / 2.0, r.top + 15.0);
+    for (dx, dy) in [(-5.5, -5.5), (0.5, -5.5), (-5.5, 0.5), (0.5, 0.5)] {
+        ui.g.fill_round(&ui.b, rect(cx + dx, cy + dy, cx + dx + 5.0, cy + dy + 5.0), 1.5, with_alpha(t.ink, 0.55 + g * 0.3));
     }
-    ui.text(&label, ox + W - 178.0, y, 160.0, 16.0, 11.0, 600, t.ink, Align::Right);
+    ui.text("All skins", r.left, r.top + 24.0, tw, 20.0, 10.5, 650, t.ink, Align::Center);
+    if g > 0.5 {
+        label = format!("All {} skins · star up to 3", app.skins.len());
+    } else if !favs.iter().any(|&i| app.skins[i].name == app.cfg.skin) {
+        // the skin in use isn't a favourite: still say which it is
+        label = format!("{} (in use)", app.cfg.skin);
+    }
+    ui.hit(r, Act::AllSkins);
+    ui.text(&label, ox + W - 218.0, y, 200.0, 16.0, 11.0, 600, t.ink, Align::Right);
 
-    y += 24.0 + rows as f32 * (TILE_H + TILE_GAP) - TILE_GAP - 66.0 + 14.0;
+    y += 24.0 + TILE_H + 14.0 - 66.0;
 
     // corner + time
     y += 66.0;
     ui.section("Position & time", ox + 18.0, y, 200.0);
-    ui.position_picker(&app.cfg.behavior.position, ox + 18.0, y + 22.0, 96.0, 62.0);
-    ui.slider(Num::Duration, "Stay", &num_label(&app.cfg, Num::Duration), num_frac(&app.cfg, Num::Duration), ox + 128.0, y + 26.0, W - 146.0);
+    // a little desktop: click a spot, or drag the card onto one
+    let pw = W - 36.0;
+    ui.position_picker("menu", &app.cfg.behavior, app.pos_drag, ox + 18.0, y + 22.0, pw, PICKER_H);
     let note = format!("{} · {}", crate::config::pos_label(&app.cfg.behavior.position), cap(&app.cfg.effects.animation));
-    ui.text(&note, ox + 128.0, y + 68.0, W - 146.0, 16.0, 10.5, 500, t.muted, Align::Left);
+    ui.text(&note, ox + 18.0, y + 28.0 + PICKER_H, pw * 0.55, 16.0, 11.0, 650, t.ink, Align::Left);
+    // Snap / Anywhere chip: how dropping the card works
+    let free = app.cfg.behavior.free_placement;
+    let chip = rect(ox + 18.0 + pw - 96.0, y + 26.0 + PICKER_H, ox + 18.0 + pw, y + 46.0 + PICKER_H);
+    let g = ui.ease("menu:freechip", if ui.hot(&chip) { 1.0 } else { 0.0 });
+    ui.boxr(chip, 10.0, mix(if free { t.blush } else { t.surface }, t.lav, g * 0.6), Some(with_alpha(t.mauve, 0.8)));
+    ui.text(if free { "Anywhere \u{2713}" } else { "Snap to spots" }, chip.left, chip.top, chip.right - chip.left, 20.0, 10.0, 650, t.ink, Align::Center);
+    ui.hit(chip, Act::Toggle(Flag::FreePlace));
+    ui.slider(Num::Duration, "Stay", &num_label(&app.cfg, Num::Duration), num_frac(&app.cfg, Num::Duration), ox + 18.0, y + 52.0 + PICKER_H, pw);
 
     // toggles
-    y += 98.0;
+    y += 98.0 + PICKER_EXTRA;
     let rows = [
         ("Hide Windows banners", Flag::HideBanners),
         ("Real app icons", Flag::Icons),
         ("Start with Windows", Flag::Startup),
+        ("Island: calls and music", Flag::Island),
     ];
     for (label, f) in rows {
         ui.toggle_row(label, "", f, flag_get(app, f), ox + 12.0, y, W - 24.0, 38.0);
@@ -172,6 +200,23 @@ pub fn logo(ui: &Ui, x: f32, y: f32, d: f32) {
 
 /// The pin button: a pushpin that leans over when unpinned and stands up
 /// (on a coloured tile) when the menu is pinned.
+/// A little clock tile; a dot when there's anything in History.
+fn history_button(ui: &mut Ui, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, count: usize) {
+    let t = crate::ui::theme();
+    let hk = ui.ease("menu:hist-hot", if ui.hot(&r) { 1.0 } else { 0.0 });
+    ui.g.fill_round(&ui.b, r, 9.0, with_alpha(t.surface, 0.55 + 0.35 * hk));
+    ui.g.stroke_round(&ui.b, r, 9.0, with_alpha(t.mauve, 0.55 + 0.45 * hk), 1.2);
+    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let ink = mix(with_alpha(t.ink, 0.72), t.ink, hk);
+    ui.g.stroke_round(&ui.b, rect(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0), 7.0, ink, 1.6);
+    ui.g.fill_round(&ui.b, rect(cx - 0.8, cy - 4.6, cx + 0.8, cy + 0.6), 0.8, ink);
+    ui.g.fill_round(&ui.b, rect(cx - 0.8, cy - 0.8, cx + 3.8, cy + 0.8), 0.8, ink);
+    if count > 0 {
+        ui.g.circle(&ui.b, r.right - 4.0, r.top + 4.0, 3.6, t.pink);
+        ui.g.stroke_round(&ui.b, rect(r.right - 7.6, r.top + 0.4, r.right - 0.4, r.top + 7.6), 3.6, t.surface, 1.0);
+    }
+}
+
 fn pin_button(ui: &mut Ui, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, pinned: bool) {
     let t = crate::ui::theme();
     let hot = ui.hot(&r);

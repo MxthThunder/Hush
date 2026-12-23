@@ -370,6 +370,9 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
                 }
             }
         }
+        if let Ok(mut l) = LIVE.lock() {
+            *l = Some(current.clone());
+        }
         seen = current;
         if fresh {
             unsafe {
@@ -377,6 +380,23 @@ pub fn run(tx: Sender<Notif>, ui_hwnd: isize, poll_ms: u64) {
             }
         }
     }
+}
+
+/// Notification ids Windows had at the last look (to tell when a ringing
+/// call's notification goes away).
+static LIVE: std::sync::Mutex<Option<HashSet<u32>>> = std::sync::Mutex::new(None);
+
+/// Is this notification still there? (true when unsure)
+pub fn is_live(id: u32) -> bool {
+    LIVE.lock().ok().and_then(|l| l.as_ref().map(|s| s.contains(&id))).unwrap_or(true)
+}
+
+/// Does this look like an incoming call (rather than a message about one)?
+pub fn is_call(title: &str, body: &str) -> bool {
+    let t = format!("{title}\n{body}").to_lowercase();
+    let ringing = ["incoming call", "incoming voice call", "incoming video call", "incoming audio call", "incoming group call", "is calling", "calling you", "wants to call"];
+    let not_now = ["missed", "ended", "declined", "call back", "unanswered", "no answer"];
+    ringing.iter().any(|k| t.contains(k)) && !not_now.iter().any(|k| t.contains(k))
 }
 
 /// Removes a notification from Notification Center.
@@ -388,7 +408,18 @@ pub fn remove(id: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, is_call};
+
+    #[test]
+    fn calls_are_told_apart_from_messages() {
+        assert!(is_call("Matthew", "Incoming voice call"));
+        assert!(is_call("Incoming video call", "Priya"));
+        assert!(is_call("Lianna is calling you", ""));
+        assert!(!is_call("Matthew", "Missed voice call"));
+        assert!(!is_call("Matthew", "Call ended · 4:12"));
+        assert!(!is_call("Matthew", "can you call me later?"));
+        assert!(!is_call("Matthew", "my phone is ringing lol"));
+    }
 
     #[test]
     fn text_is_cleaned_and_capped() {

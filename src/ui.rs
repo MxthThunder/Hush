@@ -19,6 +19,7 @@ pub const UI_FONT: &str = "Segoe UI Variable Text";
 
 // -------------------------------------------------------------------- theme
 
+#[derive(Clone, Copy)]
 pub struct Theme {
     pub bg: D2D1_COLOR_F,
     pub surface: D2D1_COLOR_F,
@@ -67,6 +68,18 @@ pub enum Flag {
     Photos,
     PhotosOnline,
     OtpCopy,
+    Swipe,
+    FreePlace,
+    Island,
+    IslandCalls,
+    KeepHistory,
+    IslandSpotify,
+    IslandApple,
+    IslandPlayer,
+    IslandOther,
+    IslandArt,
+    IslandDark,
+    IslandFullscreen,
     Shortcuts,
     UpdateCheck,
 }
@@ -84,6 +97,7 @@ pub enum Num {
     Gap,
     Speed,
     Opacity,
+    IslandHide,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -97,9 +111,30 @@ pub enum Act {
     Toggle(Flag),
     Slider(Num),
     Position(u8),
+    /// a free spot, as fractions of the screen (from dropping the picker's card)
+    FreePos(f32, f32),
+    /// the position picker's screen (found again when the card is dropped)
+    PickerArea,
+    /// which edge cards come in from: 0 auto, 1 top, 2 bottom, 3 left, 4 right
+    From(u8),
+    /// island position: 0 top-left, 1 top-centre, 2 top-right
+    IslandPos(u8),
+    /// show a made-up song on the island for a few seconds
+    IslandSample,
+    IslandSampleCall,
+    /// Customise on the History tab
+    OpenHistory,
+    /// open the app of history item i / copy its text
+    HistoryOpen(usize),
+    HistoryCopy(usize),
+    HistoryClear,
     Skin(usize),
     SaveSkin,
     DeleteSkin(usize),
+    /// star / unstar a skin for the tray menu
+    FavSkin(usize),
+    /// open Customise on the Skins tab
+    AllSkins,
     OpenSkins,
     Layout(u8),
     Font(i32),
@@ -273,6 +308,10 @@ pub struct Ui<'a> {
     pub animating: bool,
     pub clip: Option<D2D_RECT_F>,
     pub base: Matrix3x2,
+}
+
+pub fn contains(r: &D2D_RECT_F, p: (f32, f32)) -> bool {
+    inside(r, p)
 }
 
 fn inside(r: &D2D_RECT_F, p: (f32, f32)) -> bool {
@@ -453,33 +492,99 @@ impl<'a> Ui<'a> {
     }
 
     /// A little "screen" with 9 spots to pick where cards appear.
-    pub fn position_picker(&mut self, pos: &str, x: f32, y: f32, w: f32, h: f32) {
+    /// A little desktop with the card sitting where popups will appear.
+    /// Hover a spot to see a ghost card there; click it, or pick the card up
+    /// and drop it on a spot (`dragging` while the button is held). The card
+    /// glides to its new place. `key` keeps the menu's and Customise's
+    /// animations apart.
+    #[allow(clippy::too_many_arguments)]
+    pub fn position_picker(&mut self, key: &str, b: &crate::config::Behavior, dragging: bool, x: f32, y: f32, w: f32, h: f32) {
+        let t = self.t;
+        let pos = b.position.as_str();
+        let free_mode = b.free_placement;
         let scr = rect(x, y, x + w, y + h);
-        self.g.gradient_round(scr, 10.0, &[self.t.lav, self.t.sky]);
-        self.g.stroke_round(&self.b, scr, 10.0, self.t.mauve, 1.0);
-        // taskbar
-        self.boxr(rect(x + 6.0, y + h - 8.0, x + w - 6.0, y + h - 4.0), 2.0, with_alpha(self.t.surface, 0.9), None);
-        let inner_t = y + 6.0;
-        let inner_b = y + h - 11.0;
-        let cw = (w * 0.27).max(14.0);
-        let chh = ((inner_b - inner_t) * 0.24).max(6.0);
-        for (i, n) in crate::config::POSITIONS.iter().enumerate() {
-            let col = (i % 3) as f32;
-            let row = (i / 3) as f32;
-            let cx = x + 6.0 + col * ((w - 12.0 - cw) / 2.0);
-            let cy = inner_t + row * ((inner_b - inner_t - chh) / 2.0);
-            let r = rect(cx, cy, cx + cw, cy + chh);
-            let sel = *n == pos;
-            let hr = rect(x + col * w / 3.0, y + row * h / 3.0, x + (col + 1.0) * w / 3.0, y + (row + 1.0) * h / 3.0);
-            let hot = self.hot(&hr);
-            let fill = if sel { self.t.surface } else if hot { with_alpha(self.t.surface, 0.75) } else { with_alpha(self.t.surface, 0.3) };
-            self.boxr(r, (chh / 2.0).min(4.0), fill, if sel { Some(self.t.ink) } else if hot { Some(self.t.mauve) } else { None });
-            if sel && cw > 20.0 {
-                let d = (chh * 0.22).min(2.8);
-                self.g.circle(&self.b, cx + 4.0 + d, cy + chh / 2.0, d, self.t.pink);
-                self.boxr(rect(cx + 6.0 + d * 2.0, cy + chh / 2.0 - 1.2, cx + cw - 4.0, cy + chh / 2.0 + 1.2), 1.2, self.t.peri, None);
-            }
-            self.hit(hr, Act::Position(i as u8));
+        self.g.gradient_round(scr, 12.0, &[t.lav, t.sky]);
+        // a couple of faint windows, so it reads as a desktop
+        self.boxr(rect(x + w * 0.10, y + h * 0.16, x + w * 0.46, y + h * 0.58), 5.0, with_alpha(t.surface, 0.22), None);
+        self.boxr(rect(x + w * 0.38, y + h * 0.30, x + w * 0.80, y + h * 0.74), 5.0, with_alpha(t.surface, 0.16), None);
+        // taskbar with a few icons
+        let tb = rect(x + 6.0, y + h - 11.0, x + w - 6.0, y + h - 4.0);
+        self.boxr(tb, 3.0, with_alpha(t.surface, 0.9), None);
+        for k in 0..4 {
+            let cx = (tb.left + tb.right) / 2.0 + (k as f32 - 1.5) * 9.0;
+            self.g.fill_round(&self.b, rect(cx - 2.5, tb.top + 1.5, cx + 2.5, tb.bottom - 1.5), 1.2, with_alpha(t.mauve, 0.6));
+        }
+        self.g.stroke_round(&self.b, scr, 12.0, t.mauve, 1.0);
+
+        let (il, it) = (x + 8.0, y + 8.0);
+        let (iw, ih) = (w - 16.0, h - 24.0);
+        let cw = (iw * 0.30).max(16.0);
+        let chh = (ih * 0.22).clamp(8.0, 24.0);
+        let slot = |i: usize| {
+            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+            (il + col * (iw - cw) / 2.0, it + row * (ih - chh) / 2.0)
+        };
+        let zone = |i: usize| {
+            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+            rect(x + col * w / 3.0, y + row * h / 3.0, x + (col + 1.0) * w / 3.0, y + (row + 1.0) * h / 3.0)
+        };
+        let sel = crate::config::POSITIONS.iter().position(|p| *p == pos);
+        // where the card sits now: a spot, or the free place
+        let rest = match sel {
+            Some(i) => slot(i),
+            None => free_card(b.free_x, b.free_y, il, it, iw, ih, cw, chh),
+        };
+        self.hit(scr, Act::PickerArea);
+        // the spot under the mouse (while dragging: the nearest one)
+        let (mx, my) = self.mouse;
+        let near = {
+            let col = (((mx - x) / (w / 3.0)).floor()).clamp(0.0, 2.0) as usize;
+            let row = (((my - y) / (h / 3.0)).floor()).clamp(0.0, 2.0) as usize;
+            row * 3 + col
+        };
+        let target = if dragging && free_mode {
+            None
+        } else if dragging {
+            Some(near)
+        } else {
+            (0..9).find(|&i| self.hot(&zone(i)))
+        };
+
+        // every spot as a faint outline; the targeted one as a ghost card
+        for i in 0..9 {
+            let (sx, sy) = slot(i);
+            let r = rect(sx, sy, sx + cw, sy + chh);
+            let g = self.ease(&format!("{key}:pp:ghost:{i}"), if target == Some(i) && Some(i) != sel { 1.0 } else { 0.0 });
+            self.boxr(r, (chh / 2.0).min(5.0), with_alpha(t.surface, 0.14 + 0.46 * g), Some(with_alpha(t.mauve, 0.30 + 0.6 * g)));
+            self.hit(zone(i), Act::Position(i as u8));
+        }
+
+        // the card: follows the mouse while dragged, otherwise glides to its spot
+        let (tx, ty) = if dragging {
+            ((mx - cw / 2.0).clamp(il, il + iw - cw), (my - chh / 2.0).clamp(it, it + ih - chh))
+        } else {
+            rest
+        };
+        if dragging && free_mode {
+            // guides through the card's centre while placing it freely
+            let (gx, gy) = (tx + cw / 2.0, ty + chh / 2.0);
+            self.boxr(rect(gx - 0.5, y + 4.0, gx + 0.5, y + h - 13.0), 0.5, with_alpha(t.ink, 0.25), None);
+            self.boxr(rect(x + 4.0, gy - 0.5, x + w - 4.0, gy + 0.5), 0.5, with_alpha(t.ink, 0.25), None);
+        }
+        let px = self.ease(&format!("{key}:pp:x"), tx);
+        let py = self.ease(&format!("{key}:pp:y"), ty);
+        let lift = self.ease(&format!("{key}:pp:lift"), if dragging { 1.0 } else { 0.0 });
+        let r = rect(px, py - lift * 2.0, px + cw, py + chh - lift * 2.0);
+        // soft shadow, deeper while lifted
+        self.g.fill_round(&self.b, rect(r.left + 1.0, r.top + 2.0 + lift * 2.0, r.right + 1.0, r.bottom + 2.0 + lift * 2.0), (chh / 2.0).min(5.0), rgba(0.2, 0.08, 0.25, 0.10 + 0.10 * lift));
+        self.boxr(r, (chh / 2.0).min(5.0), t.surface, Some(t.ink));
+        let d = (chh * 0.2).clamp(1.6, 3.2);
+        self.g.circle(&self.b, r.left + 4.0 + d, (r.top + r.bottom) / 2.0, d, t.pink);
+        let lx = r.left + 7.0 + d * 2.0;
+        if r.right - 4.0 > lx {
+            let my2 = (r.top + r.bottom) / 2.0;
+            self.boxr(rect(lx, my2 - 2.6, r.right - 4.0, my2 - 0.6), 1.0, t.peri, None);
+            self.boxr(rect(lx, my2 + 0.8, lx + (r.right - 4.0 - lx) * 0.7, my2 + 2.4), 0.8, with_alpha(t.muted, 0.6), None);
         }
     }
 
@@ -491,6 +596,19 @@ impl<'a> Ui<'a> {
         }
         self.boxr(r, radius, self.t.bg, Some(color("#e7dcee")));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn free_card(fx: f32, fy: f32, il: f32, it: f32, iw: f32, ih: f32, cw: f32, chh: f32) -> (f32, f32) {
+    ((il + fx * iw - cw / 2.0).clamp(il, il + iw - cw), (it + fy * ih - chh / 2.0).clamp(it, it + ih - chh))
+}
+
+/// Where on the screen a drop at `p` inside the picker `r` means, as
+/// fractions (the inverse of how the picker draws a free spot).
+pub fn picker_fraction(r: &D2D_RECT_F, p: (f32, f32)) -> (f32, f32) {
+    let (il, it) = (r.left + 8.0, r.top + 8.0);
+    let (iw, ih) = ((r.right - r.left) - 16.0, (r.bottom - r.top) - 24.0);
+    (((p.0 - il) / iw).clamp(0.0, 1.0), ((p.1 - it) / ih).clamp(0.0, 1.0))
 }
 
 /// Finds the hit under a point (last drawn wins).

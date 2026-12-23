@@ -10,7 +10,9 @@
 mod banner;
 mod config;
 mod hotkeys;
+mod island;
 mod listener;
+mod media;
 mod menu;
 mod otp;
 mod photo;
@@ -68,7 +70,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 /// tray menu window while it is open (read by the mouse hook)
 static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
 static MENU_PINNED: AtomicBool = AtomicBool::new(false);
-static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+pub static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 
 /// Closes the (unpinned) tray menu when you click anywhere outside it.
@@ -276,6 +278,14 @@ struct Card {
     high: u16,
     /// when "Sending…" started (a stuck reply gives up after a while)
     sending_since: Instant,
+    /// screen x where the left button went down (a swipe may follow)
+    press_x: Option<i32>,
+    /// the card is following the mouse sideways
+    swiping: bool,
+    /// how far it's been swiped, in DIPs (right is positive)
+    swipe: f32,
+    /// swiped away to the right: flying off the screen
+    flung: bool,
 }
 
 /// Shared state for the tray menu and the settings window.
@@ -299,7 +309,7 @@ impl PanelState {
 pub struct SettingsState {
     pub ps: PanelState,
     pub tab: u8,
-    pub scroll: [f32; 8],
+    pub scroll: [f32; 9],
     pub content_h: f32,
     pub preview_start: Instant,
     pub preview_app: Option<String>,
@@ -324,6 +334,16 @@ pub struct App {
     pub settings: Option<SettingsState>,
     pub anims: HashMap<String, f32>,
     drag: Option<(Num, (f32, f32))>,
+    /// the position picker's card is being dragged
+    pub pos_drag: bool,
+    /// notifications shown in the last few seconds (to skip repeats)
+    recent: Vec<(String, Instant)>,
+    /// recent notifications, newest first (memory only)
+    pub history: std::collections::VecDeque<Hist>,
+    /// the "now playing" island (None while turned off)
+    pub island: Option<island::Island>,
+    /// room the island takes at the top, as the cards last made it
+    island_room: Option<(u8, f32)>,
     pub shown_today: u32,
     save_pending: bool,
     /// a newer Hush on GitHub (e.g. "0.3.7")
@@ -617,6 +637,7 @@ pub fn num_range(n: Num) -> (f32, f32, f32) {
         Num::Gap => (0.0, 20.0, 1.0),
         Num::Speed => (0.5, 2.0, 0.1),
         Num::Opacity => (0.3, 1.0, 0.01),
+        Num::IslandHide => (0.0, 60.0, 1.0),
     }
 }
 
@@ -635,6 +656,7 @@ pub fn num_get(cfg: &Config, n: Num) -> f32 {
         Num::Gap => b.gap,
         Num::Speed => cfg.effects.speed,
         Num::Opacity => config::parse_color(&a.background).3,
+        Num::IslandHide => cfg.island.hide_paused_secs,
     }
 }
 
@@ -655,6 +677,7 @@ fn num_set(cfg: &mut Config, n: Num, v: f32) {
         Num::Gap => b.gap = v,
         Num::Speed => cfg.effects.speed = (v * 10.0).round() / 10.0,
         Num::Opacity => a.background = config::with_opacity(&a.background, v),
+        Num::IslandHide => cfg.island.hide_paused_secs = v,
     }
 }
 
@@ -679,6 +702,13 @@ pub fn num_label(cfg: &Config, n: Num) -> String {
         Num::MaxVisible => format!("{v:.0}"),
         Num::Speed => format!("{v:.1}x"),
         Num::Opacity => format!("{:.0}%", v * 100.0),
+        Num::IslandHide => {
+            if v <= 0.0 {
+                "never".into()
+            } else {
+                format!("after {v:.0} s")
+            }
+        }
     }
 }
 
@@ -705,6 +735,18 @@ pub fn flag_get(app: &App, f: Flag) -> bool {
         Flag::Photos => b.sender_photos,
         Flag::PhotosOnline => b.sender_photos_online,
         Flag::OtpCopy => b.otp_copy,
+        Flag::Swipe => b.swipe,
+        Flag::FreePlace => b.free_placement,
+        Flag::Island => app.cfg.island.enabled,
+        Flag::IslandCalls => app.cfg.island.calls,
+        Flag::KeepHistory => b.keep_history,
+        Flag::IslandSpotify => app.cfg.island.spotify,
+        Flag::IslandApple => app.cfg.island.apple_music,
+        Flag::IslandPlayer => app.cfg.island.media_player,
+        Flag::IslandOther => app.cfg.island.other_players,
+        Flag::IslandArt => app.cfg.island.show_art,
+        Flag::IslandDark => app.cfg.island.dark,
+        Flag::IslandFullscreen => app.cfg.island.hide_fullscreen,
         Flag::Shortcuts => app.cfg.shortcuts.enabled,
         Flag::UpdateCheck => b.check_updates,
     }
@@ -739,6 +781,67 @@ impl App {
     }
 
     /// Re-sizes one card's bitmap to fit its content (after hover/leave).
+    /// What swiping a card left does, as shown on it ("" = nothing).
+    fn swipe_left_label(&self, i: usize) -> &'static str {
+        let c = &self.cards[i];
+        if c.notif.id == 0 || c.draft.is_some() || c.status.is_some() {
+            ""
+        } else if c.otp.is_some() {
+            "Copy code"
+        } else if config::can_reply(&c.notif.app) {
+            "Reply"
+        } else {
+            "Actions"
+        }
+    }
+
+    /// The card's first button: Copy the code, Reply right in the card, or
+    /// open the notification's actions in Notification Center.
+    fn first_action(&mut self, i: usize) {
+        let hwnd = self.cards[i].hwnd;
+        if self.cards[i].otp.is_some() {
+            self.copy_code(i);
+            return;
+        }
+        if config::can_reply(&self.cards[i].notif.app) {
+            if !self.cards[i].expanded {
+                self.cards[i].expanded = true;
+                self.resize_card(i);
+            }
+            let c = &mut self.cards[i];
+            c.draft = Some(String::new());
+            c.back_to = unsafe { GetForegroundWindow() }.0 as isize;
+            c.draft_since = Instant::now();
+            c.button_hover = -1;
+            unsafe {
+                force_foreground(hwnd);
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+            }
+            self.render(i);
+            return;
+        }
+        let n = &self.cards[i].notif;
+        reply::open(n.title.clone(), n.body.clone());
+        self.dismiss_keep(i);
+    }
+
+    /// A swipe ended: past the line to the right closes the card, past the
+    /// line to the left does its first action; otherwise it springs back.
+    fn end_swipe(&mut self, i: usize) {
+        let c = &mut self.cards[i];
+        c.swiping = false;
+        let width = c.w as f32 / self.gfx.scale;
+        if c.swipe >= swipe_distance(width, true) {
+            c.flung = true;
+            if self.cfg.behavior.remove_from_windows_on_dismiss && c.notif.id != 0 {
+                listener::remove(c.notif.id);
+            }
+        } else if c.swipe <= -swipe_distance(width, false) && !self.swipe_left_label(i).is_empty() {
+            self.first_action(i);
+        }
+        self.ensure_timer();
+    }
+
     fn resize_card(&mut self, i: usize) {
         let (w, h) = self.card_size(&self.cards[i].notif, self.cards[i].expanded);
         let c = &mut self.cards[i];
@@ -778,21 +881,56 @@ impl App {
         let b = &self.cfg.behavior;
         let margin = b.margin * self.gfx.scale;
         let gap = b.gap * self.gfx.scale;
-        let (col, row) = config::pos_grid(&b.position);
+        let (col, mut row) = b.grid();
         let cw = self.gfx.card_width(&self.cfg);
         let w = &self.work;
-        let x = match col {
-            0 => w.left as f32 + margin - s,
-            2 => w.right as f32 - margin - cw - s,
-            _ => (w.left + w.right) as f32 / 2.0 - cw / 2.0 - s,
+        let (wl, wt, wr, wb) = (w.left as f32, w.top as f32, w.right as f32, w.bottom as f32);
+        let free = b.position == "free";
+        let x = if free {
+            // centred on the spot, but never off the screen
+            (wl + b.free_x * (wr - wl) - cw / 2.0).clamp(wl + margin, (wr - margin - cw).max(wl + margin)) - s
+        } else {
+            match col {
+                0 => wl + margin - s,
+                2 => wr - margin - cw - s,
+                _ => (wl + wr) / 2.0 - cw / 2.0 - s,
+            }
         };
         // middle row: the whole stack is centred vertically, newest on top
         let total: f32 = self.cards.iter().map(|c| c.h as f32 - s * 2.0).sum::<f32>() + gap * self.cards.len().saturating_sub(1) as f32;
-        let mut cursor = match row {
-            0 => w.top as f32 + margin,
-            2 => w.bottom as f32 - margin,
-            _ => (w.top + w.bottom) as f32 / 2.0 - total / 2.0,
+        let mut cursor = if free {
+            // the newest card is centred on the spot; the rest stack away from
+            // the nearer edge (down in the top half, up in the bottom half)
+            let first = self.cards.first().map(|c| c.h as f32 - s * 2.0).unwrap_or(0.0);
+            let spot = wt + b.free_y * (wb - wt);
+            if b.free_y < 0.5 {
+                row = 0;
+                (spot - first / 2.0).clamp(wt + margin, (wb - margin - total).max(wt + margin))
+            } else {
+                row = 2;
+                (spot + first / 2.0).clamp((wt + margin + total).min(wb - margin), wb - margin)
+            }
+        } else {
+            match row {
+                0 => wt + margin,
+                2 => wb - margin,
+                _ => (wt + wb) / 2.0 - total / 2.0,
+            }
         };
+        // the island sits at the top: cards in the same column start below it
+        let island_col = match b.grid().0 {
+            _ if free => {
+                let fx = b.free_x;
+                if fx < 1.0 / 3.0 { 0 } else if fx > 2.0 / 3.0 { 2 } else { 1 }
+            }
+            c => c,
+        };
+        if let Some((icol, room)) = self.island_room {
+            let below = wt + room * self.gfx.scale;
+            if row == 0 && (icol == island_col || (icol == 1 && cw > (wr - wl) / 3.0)) && cursor < below {
+                cursor = below;
+            }
+        }
         for c in self.cards.iter_mut() {
             let ch = c.h as f32 - s * 2.0;
             c.x = x;
@@ -807,13 +945,56 @@ impl App {
     }
 
     fn add(&mut self, notif: Notif, duration: f32, force: bool) {
+        // History: everything that isn't muted, also while paused or in Do not disturb
+        if notif.id != 0 && self.cfg.behavior.keep_history && !self.cfg.is_muted(&notif.app) {
+            let key = repeat_key(&notif);
+            let repeat = self.history.front().is_some_and(|h| repeat_key(&Notif { id: 1, app: h.app.clone(), aumid: String::new(), title: h.title.clone(), body: h.body.clone(), icon: None, photo: None }) == key);
+            if !repeat {
+                let quiet = self.paused || (self.cfg.behavior.follow_do_not_disturb && quiet::active());
+                self.history.push_front(Hist { app: notif.app.clone(), aumid: notif.aumid.clone(), title: notif.title.clone(), body: notif.body.clone(), time: now_hhmm(), icon: notif.photo.clone().or_else(|| notif.icon.clone()), quiet });
+                self.history.truncate(HISTORY_MAX);
+                if let Some(s) = self.settings.as_mut() {
+                    if s.tab == 7 {
+                        s.ps.animating = true;
+                    }
+                }
+            }
+        }
         if !force && (self.paused || self.cfg.is_muted(&notif.app)) {
             return;
+        }
+        // An incoming call goes to the island (with Answer / Decline), even
+        // in Do not disturb: Windows lets calls ring through too.
+        if notif.id != 0 && self.cfg.island.enabled && self.cfg.island.calls && listener::is_call(&notif.title, &notif.body) {
+            if let Some(is) = self.island.as_mut() {
+                is.set_call(&notif);
+                self.island_tick();
+                return;
+            }
         }
         // Windows' Do not disturb / Focus: the notification still goes to
         // Notification Center, Hush just doesn't pop it up.
         if !force && self.cfg.behavior.follow_do_not_disturb && quiet::active() {
             return;
+        }
+        // Some apps (WhatsApp) post the same message twice in a row. Show it
+        // once: if it's still on screen, just give that card its time back.
+        if notif.id != 0 {
+            let key = repeat_key(&notif);
+            let now = Instant::now();
+            if let Some(c) = self.cards.iter_mut().find(|c| c.notif.id != 0 && !c.flung && matches!(c.phase, Phase::In | Phase::Hold) && repeat_key(&c.notif) == key) {
+                c.remaining = c.remaining.max(c.duration);
+                c.notif.id = notif.id; // the newer copy is the one Windows keeps
+                return;
+            }
+            self.recent.retain(|(_, t)| now.duration_since(*t) < REPEAT_WINDOW);
+            if self.recent.iter().any(|(k, _)| *k == key) {
+                return;
+            }
+            self.recent.push((key, now));
+            if self.recent.len() > 16 {
+                self.recent.remove(0);
+            }
         }
         let rule = self.cfg.rule(&notif.app).cloned();
         let duration = rule.as_ref().and_then(|r| r.duration_secs).unwrap_or(duration);
@@ -894,6 +1075,10 @@ impl App {
                 otp,
                 high: 0,
                 sending_since: Instant::now(),
+                press_x: None,
+                swiping: false,
+                swipe: 0.0,
+                flung: false,
             };
             self.cards.insert(0, card);
 
@@ -1065,7 +1250,7 @@ impl App {
 
     fn render(&self, i: usize) {
         let c = &self.cards[i];
-        let (ox, oy) = config::anim_offset(&self.cfg.behavior.position, c.dx, c.dy);
+        let (ox, oy) = config::anim_offset(&self.cfg.behavior, &self.cfg.effects.from, c.dx, c.dy);
         let st = DrawState {
             notif: &c.notif,
             time: &c.time,
@@ -1082,19 +1267,28 @@ impl App {
         if let Ok(b) = self.gfx.begin(c.mem_dc, c.w, c.h) {
             let cfg = card_cfg(&self.cfg, c.expanded, c.notif.id != 0);
             self.gfx.draw_card(&b, &cfg, &st, 0.0, 0.0, &Matrix3x2::identity());
+            if c.swipe != 0.0 && !c.flung {
+                let amount = c.swipe / swipe_distance(c.w as f32 / self.gfx.scale, c.swipe > 0.0);
+                let label = if c.swipe > 0.0 { "Close" } else { self.swipe_left_label(i) };
+                if !label.is_empty() {
+                    self.gfx.draw_swipe_hint(&b, &cfg, &c.notif, amount, label);
+                }
+            }
             if let Err(e) = self.gfx.end() {
                 log_every_minute("draw", &format!("draw failed: {e}"));
             }
         }
         unsafe {
             let sc = self.gfx.scale;
-            let dst = POINT { x: (c.x + ox * sc).round() as i32, y: (c.y + oy * sc).round() as i32 };
+            let dst = POINT { x: (c.x + (ox + c.swipe) * sc).round() as i32, y: (c.y + oy * sc).round() as i32 };
+            // fade a little as it's swiped away to the right
+            let fade = if c.swipe > 0.0 { 1.0 - (c.swipe / (c.w as f32 / sc)).clamp(0.0, 1.0) * 0.8 } else { 1.0 };
             let size = SIZE { cx: c.w, cy: c.h };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: (c.alpha.clamp(0.0, 1.0) * 255.0) as u8,
+                SourceConstantAlpha: ((c.alpha * fade).clamp(0.0, 1.0) * 255.0) as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(c.hwnd, None, Some(&dst), Some(&size), Some(c.mem_dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
@@ -1144,6 +1338,19 @@ impl App {
                 Phase::Dead => {}
             }
             c.y += (c.target_y - c.y) * (dt * 14.0).min(1.0);
+            if c.flung {
+                // keep going right until it's off the card's own width
+                c.swipe += (900.0 + c.swipe * 6.0) * dt;
+                if c.swipe > c.w as f32 / self.gfx.scale {
+                    c.phase = Phase::Dead;
+                }
+            } else if !c.swiping && c.swipe != 0.0 {
+                // let go before the line: spring back into place
+                c.swipe -= c.swipe * (dt * 16.0).min(1.0);
+                if c.swipe.abs() < 0.5 {
+                    c.swipe = 0.0;
+                }
+            }
         }
 
         let mut removed = false;
@@ -1228,6 +1435,17 @@ impl App {
                 }
             }
             hotkeys::REPLY_LATEST => self.reply_latest(),
+            hotkeys::HISTORY => self.apply(Act::OpenHistory),
+            hotkeys::ISLAND => {
+                let shown = self.island.as_mut().map(|is| is.toggle_peek()).unwrap_or(false);
+                if shown {
+                    self.island_tick();
+                } else {
+                    let why = if self.island.is_none() { "The island is off. Turn it on in the tray menu or Customise > Island." } else { "Nothing is playing right now." };
+                    let n = Notif { id: 0, app: "Hush".into(), aumid: String::new(), title: "Island".into(), body: why.into(), icon: None, photo: None };
+                    self.add(n, 2.5, true);
+                }
+            }
             hotkeys::QUIET => {
                 self.paused = !self.paused;
                 let (t, b) = if self.paused { ("Hush paused", "Popups are off. Press the shortcut again to turn them back on.") } else { ("Hush is back", "Popups are on again.") };
@@ -1354,10 +1572,59 @@ impl App {
                 self.open_settings();
             }
             self.refresh_cards();
+            if let Some(mut is) = self.island.take() {
+                is.destroy();
+            }
+            self.apply_island();
         } else {
             self.layout();
         }
         self.ensure_timer();
+    }
+
+    /// Turns the island on or off to match the settings.
+    fn apply_island(&mut self) {
+        let c = &self.cfg.island;
+        media::set_allowed(c.spotify, c.apple_music, c.media_player, c.other_players);
+        if c.enabled {
+            if self.island.is_none() {
+                self.island = island::Island::new(&self.gfx);
+            }
+            media::start(self.main.0 as isize);
+            self.island_media();
+        } else {
+            media::stop();
+            if let Some(mut is) = self.island.take() {
+                is.destroy();
+            }
+            self.island_moved();
+        }
+    }
+
+    /// media.rs has a new reading.
+    fn island_media(&mut self) {
+        if let Some(is) = self.island.as_mut() {
+            is.set_media(media::current());
+        }
+        self.island_tick();
+    }
+
+    /// The island's timer fired (or something changed).
+    pub fn island_tick(&mut self) {
+        if let Some(is) = self.island.as_mut() {
+            is.tick(&self.gfx, &self.cfg, &self.work);
+        }
+        self.island_moved();
+    }
+
+    /// Cards at the top move down while the island is there (and back up).
+    fn island_moved(&mut self) {
+        let room = self.island.as_ref().and_then(|is| is.reserved(&self.cfg));
+        if room != self.island_room {
+            self.island_room = room;
+            self.layout();
+            self.ensure_timer();
+        }
     }
 
     fn reload(&mut self) {
@@ -1400,6 +1667,7 @@ impl App {
         photo::ONLINE.store(self.cfg.behavior.sender_photos && self.cfg.behavior.sender_photos_online, Ordering::Relaxed);
         update::ENABLED.store(self.cfg.behavior.check_updates, Ordering::Relaxed);
         self.apply_shortcuts();
+        self.apply_island();
         self.refresh_cards();
         self.redraw_panels();
     }
@@ -1478,6 +1746,23 @@ impl App {
                     Flag::Photos => b.sender_photos = !b.sender_photos,
                     Flag::PhotosOnline => b.sender_photos_online = !b.sender_photos_online,
                     Flag::OtpCopy => b.otp_copy = !b.otp_copy,
+                    Flag::Swipe => b.swipe = !b.swipe,
+                    Flag::FreePlace => b.free_placement = !b.free_placement,
+                    Flag::Island => self.cfg.island.enabled = !self.cfg.island.enabled,
+                    Flag::IslandCalls => self.cfg.island.calls = !self.cfg.island.calls,
+                    Flag::KeepHistory => {
+                        b.keep_history = !b.keep_history;
+                        if !b.keep_history {
+                            self.history.clear();
+                        }
+                    }
+                    Flag::IslandSpotify => self.cfg.island.spotify = !self.cfg.island.spotify,
+                    Flag::IslandApple => self.cfg.island.apple_music = !self.cfg.island.apple_music,
+                    Flag::IslandPlayer => self.cfg.island.media_player = !self.cfg.island.media_player,
+                    Flag::IslandOther => self.cfg.island.other_players = !self.cfg.island.other_players,
+                    Flag::IslandArt => self.cfg.island.show_art = !self.cfg.island.show_art,
+                    Flag::IslandDark => self.cfg.island.dark = !self.cfg.island.dark,
+                    Flag::IslandFullscreen => self.cfg.island.hide_fullscreen = !self.cfg.island.hide_fullscreen,
                     Flag::Shortcuts => self.cfg.shortcuts.enabled = !self.cfg.shortcuts.enabled,
                     Flag::UpdateCheck => b.check_updates = !b.check_updates,
                 }
@@ -1492,6 +1777,74 @@ impl App {
             Act::Position(i) => {
                 self.cfg.behavior.position = config::POSITIONS[i as usize % 9].into();
                 self.work = work_area();
+                self.layout();
+                replay = true;
+            }
+            Act::FreePos(fx, fy) => {
+                let b = &mut self.cfg.behavior;
+                b.position = "free".into();
+                b.free_x = fx.clamp(0.0, 1.0);
+                b.free_y = fy.clamp(0.0, 1.0);
+                self.work = work_area();
+                self.layout();
+                replay = true;
+            }
+            Act::PickerArea => return,
+            Act::IslandPos(i) => {
+                self.cfg.island.position = ["top-left", "top-center", "top-right"][i as usize % 3].into();
+            }
+            Act::OpenHistory => {
+                self.close_menu();
+                self.open_settings();
+                if let Some(s) = self.settings.as_mut() {
+                    s.tab = 7;
+                    s.ps.animating = true;
+                }
+                self.ensure_timer();
+                self.draw_settings();
+                return;
+            }
+            Act::HistoryOpen(i) => {
+                if let Some(h) = self.history.get(i) {
+                    let a = h.aumid.clone();
+                    if !a.is_empty() && !a.chars().any(|ch| ch == '"' || ch.is_control()) {
+                        shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{a}")));
+                    } else {
+                        // no app to open: show it in Notification Center instead
+                        reply::open(h.title.clone(), h.body.clone());
+                    }
+                }
+                return;
+            }
+            Act::HistoryCopy(i) => {
+                if let Some(h) = self.history.get(i) {
+                    let text = if h.body.is_empty() { h.title.clone() } else { format!("{}\n{}", h.title, h.body) };
+                    set_clipboard_text(&text);
+                }
+                return;
+            }
+            Act::HistoryClear => {
+                self.history.clear();
+                save = false;
+            }
+            Act::IslandSampleCall => {
+                self.cfg.island.enabled = true;
+                self.apply_island();
+                if let Some(is) = self.island.as_mut() {
+                    is.show_sample_call();
+                }
+                self.island_tick();
+            }
+            Act::IslandSample => {
+                self.cfg.island.enabled = true;
+                self.apply_island();
+                if let Some(is) = self.island.as_mut() {
+                    is.show_sample();
+                }
+                save = true;
+            }
+            Act::From(i) => {
+                self.cfg.effects.from = ["auto", "top", "bottom", "left", "right"][i as usize % 5].into();
                 replay = true;
             }
             Act::Skin(i) => {
@@ -1507,6 +1860,22 @@ impl App {
                     self.skins = skins::all();
                     self.info("Skin saved", &format!("\"{name}\" is in the skins folder. Share the .toml file with friends!"), None);
                 }
+            }
+            Act::FavSkin(i) => {
+                if let Some(sk) = self.skins.get(i) {
+                    let name = sk.name.clone();
+                    config::toggle_favorite(&mut self.cfg.favorite_skins, &name);
+                }
+            }
+            Act::AllSkins => {
+                self.close_menu();
+                self.open_settings();
+                if let Some(s) = self.settings.as_mut() {
+                    s.tab = 0;
+                    s.ps.animating = true;
+                }
+                self.draw_settings();
+                return;
             }
             Act::DeleteSkin(i) => {
                 if let Some(sk) = self.skins.get(i) {
@@ -1758,9 +2127,63 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             return LRESULT(1);
         }
+        WM_LBUTTONDOWN => {
+            with_app(|app| {
+                if let Some(i) = app.index_of(hwnd) {
+                    let c = &mut app.cards[i];
+                    let can = app.cfg.behavior.swipe && c.draft.is_none() && c.status.is_none() && !c.flung && matches!(c.phase, Phase::In | Phase::Hold);
+                    if can {
+                        let mut p = POINT::default();
+                        let _ = GetCursorPos(&mut p);
+                        c.press_x = Some(p.x);
+                        SetCapture(hwnd);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            // capture taken away mid-swipe (another window, Alt+Tab): put it back
+            with_app(|app| {
+                if let Some(i) = app.index_of(hwnd) {
+                    let c = &mut app.cards[i];
+                    c.press_x = None;
+                    if c.swiping {
+                        c.swiping = false;
+                        app.ensure_timer();
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => {
             let x = (lp.0 & 0xffff) as i16 as f32;
             let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+            let swiped = with_app(|app| {
+                let i = app.index_of(hwnd)?;
+                let start = app.cards[i].press_x?;
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let moved = p.x - start;
+                let c = &mut app.cards[i];
+                if !c.swiping && moved.abs() < (SWIPE_START as f32 * app.gfx.scale) as i32 {
+                    return None;
+                }
+                c.swiping = true;
+                c.close_hover = false;
+                c.button_hover = -1;
+                // left: resist a little past the line, so it feels anchored
+                let px = moved as f32 / app.gfx.scale;
+                let width = c.w as f32 / app.gfx.scale;
+                let lim = swipe_distance(width, false);
+                c.swipe = if px < -lim { -lim - (-px - lim) * 0.35 } else { px };
+                app.render(i);
+                Some(())
+            })
+            .flatten();
+            if swiped.is_some() {
+                return LRESULT(0);
+            }
             with_app(|app| {
                 if let Some(i) = app.index_of(hwnd) {
                     if !app.cards[i].expanded {
@@ -1790,6 +2213,10 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|app| {
                 if let Some(i) = app.index_of(hwnd) {
                     let c = &mut app.cards[i];
+                    if c.swiping || c.press_x.is_some() {
+                        c.tracking = false;
+                        return;
+                    }
                     c.hover = false;
                     c.close_hover = false;
                     c.button_hover = -1;
@@ -1804,6 +2231,23 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            // a swipe ends here instead of counting as a click
+            let swiped = with_app(|app| {
+                let i = app.index_of(hwnd)?;
+                let was = app.cards[i].press_x.take().is_some();
+                if was {
+                    let _ = ReleaseCapture();
+                }
+                if !app.cards[i].swiping {
+                    return None;
+                }
+                app.end_swipe(i);
+                Some(())
+            })
+            .flatten();
+            if swiped.is_some() {
+                return LRESULT(0);
+            }
             // what to open: (target, args); only Hush's own info cards may open links
             let target = with_app(|app| {
                 let i = app.index_of(hwnd)?;
@@ -1832,28 +2276,10 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     return None;
                 }
-                if button == 0 && c.otp.is_some() {
-                    app.copy_code(i);
-                    return None;
-                }
-                if button == 0 && config::can_reply(&c.notif.app) {
-                    // Reply: type right here in the card.
-                    let c = &mut app.cards[i];
-                    c.draft = Some(String::new());
-                    c.back_to = GetForegroundWindow().0 as isize;
-                    c.draft_since = Instant::now();
-                    c.button_hover = -1;
-                    force_foreground(hwnd);
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
-                    app.render(i);
-                    return None;
-                }
                 if button == 0 {
-                    // Reply: open Notification Center, then find this notification
-                    // there and put the cursor in its Reply box.
-                    let n = &app.cards[i].notif;
-                    reply::open(n.title.clone(), n.body.clone());
-                    app.dismiss_keep(i);
+                    // Copy the code, Reply right here in the card, or open
+                    // the notification's actions in Notification Center.
+                    app.first_action(i);
                     return None;
                 }
                 app.dismiss(i);
@@ -1891,6 +2317,38 @@ unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// A notification kept in History.
+pub struct Hist {
+    pub app: String,
+    pub aumid: String,
+    pub title: String,
+    pub body: String,
+    pub time: String,
+    pub icon: Option<std::sync::Arc<listener::Icon>>,
+    /// arrived while popups were paused or Do not disturb was on
+    pub quiet: bool,
+}
+
+/// How many notifications History keeps.
+const HISTORY_MAX: usize = 100;
+
+/// A second copy of the same message within this long is not shown again.
+const REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// What makes two notifications "the same message".
+fn repeat_key(n: &Notif) -> String {
+    format!("{}\u{1}{}\u{1}{}", n.app.to_lowercase(), n.title.trim(), n.body.trim())
+}
+
+/// How far (in DIPs) a card must be swiped before letting go acts:
+/// a bit less to close it than to act on it.
+fn swipe_distance(card_width: f32, right: bool) -> f32 {
+    (card_width * if right { 0.28 } else { 0.24 }).clamp(56.0, 120.0)
+}
+
+/// Pixels the mouse must move sideways before a press becomes a swipe.
+const SWIPE_START: i32 = 8;
+
 fn mouse_of(lp: LPARAM, scale: f32) -> (f32, f32) {
     let x = (lp.0 & 0xffff) as i16 as f32;
     let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
@@ -1908,8 +2366,16 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 if let Some((n, track)) = app.drag {
                     app.slider_to(n, track, p.0);
                 }
+                let pos_drag = app.pos_drag;
                 let Some(ps) = app.ps_mut(kind) else { return };
                 ps.mouse = p;
+                if pos_drag {
+                    // the picker's card follows the mouse
+                    ps.animating = true;
+                    app.ensure_timer();
+                    app.redraw(kind);
+                    return;
+                }
                 if !ps.tracking {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut tme);
@@ -1955,6 +2421,14 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                         false
                     }
                     Some((Act::DragWindow, _)) => true,
+                    Some((Act::Position(_), _)) => {
+                        // pick the card up: it follows the mouse until let go
+                        app.pos_drag = true;
+                        SetCapture(hwnd);
+                        app.ensure_timer();
+                        app.redraw(kind);
+                        false
+                    }
                     _ => false,
                 }
             })
@@ -1976,6 +2450,27 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let kind = app.panel_kind(hwnd);
                 let scale = app.gfx.scale;
                 let p = mouse_of(lp, scale);
+                if app.pos_drag {
+                    // dropped: on a spot it goes there (or, placing freely,
+                    // exactly where it was let go); outside the screen nothing changes
+                    app.pos_drag = false;
+                    let _ = ReleaseCapture();
+                    let free = app.cfg.behavior.free_placement;
+                    let ps = app.ps_mut(kind)?;
+                    ps.pressed = None;
+                    ps.animating = true;
+                    let area = ps.hits.iter().find(|h| h.act == Act::PickerArea && crate::ui::contains(&h.r, p)).map(|h| h.r);
+                    let up = hit_at(&ps.hits, p).map(|h| h.act.clone());
+                    app.ensure_timer();
+                    app.redraw(kind);
+                    if free {
+                        return area.map(|r| {
+                            let (fx, fy) = crate::ui::picker_fraction(&r, p);
+                            Act::FreePos(fx, fy)
+                        });
+                    }
+                    return up.filter(|a| matches!(a, Act::Position(_)));
+                }
                 let ps = app.ps_mut(kind)?;
                 let up = hit_at(&ps.hits, p).map(|h| h.act.clone());
                 let down = ps.pressed.take();
@@ -2029,7 +2524,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32;
             with_app(|app| {
                 if let Some(s) = app.settings.as_mut() {
-                    let t = s.tab as usize % 8;
+                    let t = s.tab as usize % 9;
                     s.scroll[t] = (s.scroll[t] - delta / 120.0 * 48.0).max(0.0);
                     s.ps.animating = true;
                 }
@@ -2097,6 +2592,19 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_TIMER if wp.0 == SAVE_TIMER_ID => {
             with_app(|a| a.flush_save());
+            LRESULT(0)
+        }
+        reply::WM_CALL_DONE => {
+            with_app(|a| {
+                if let Some(is) = a.island.as_mut() {
+                    is.call_done(wp.0 == 1, lp.0 == 1);
+                }
+                a.island_tick();
+            });
+            LRESULT(0)
+        }
+        media::WM_MEDIA => {
+            with_app(|a| a.island_media());
             LRESULT(0)
         }
         WM_TIMER if wp.0 == CLIP_TIMER_ID => {
@@ -2182,6 +2690,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // a sender photo finished downloading: put it on its card
             with_app(|a| {
                 for (id, p) in listener::take_photos() {
+                    if let Some(is) = a.island.as_mut() {
+                        is.call_photo(id, p.clone());
+                    }
                     for i in 0..a.cards.len() {
                         if a.cards[i].notif.id == id && id != 0 {
                             a.cards[i].notif.photo = Some(p.clone());
@@ -2428,6 +2939,15 @@ fn main() {
             ..Default::default()
         };
         RegisterClassExW(&panel_class);
+        let island_class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(island::island_proc),
+            hInstance: inst,
+            hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
+            lpszClassName: w!("hush.island"),
+            ..Default::default()
+        };
+        RegisterClassExW(&island_class);
 
         let Ok(main) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("hush.main"), w!("hush"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None) else {
             log("could not create main window");
@@ -2480,6 +3000,11 @@ fn main() {
                 settings: None,
                 anims: HashMap::new(),
                 drag: None,
+                pos_drag: false,
+                recent: vec![],
+                island: None,
+                island_room: None,
+                history: std::collections::VecDeque::new(),
                 shown_today: 0,
                 save_pending: false,
                 update: None,
@@ -2499,6 +3024,7 @@ fn main() {
             a.apply_shortcuts();
         });
         update::start(main);
+        with_app(|a| a.apply_island());
         request_access(main);
         with_app(|a| {
             if !a.cfg.welcome_done {

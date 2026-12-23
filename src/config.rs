@@ -66,18 +66,27 @@ pub struct Effects {
     pub sound: String,
     /// .wav file used when sound = "custom"
     pub sound_file: String,
+    /// which way cards come in: auto (from the nearest edge) | top | bottom | left | right
+    pub from: String,
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { animation: "slide".into(), speed: 1.0, sound: "off".into(), sound_file: String::new() }
+        Self { animation: "slide".into(), speed: 1.0, sound: "off".into(), sound_file: String::new(), from: "auto".into() }
     }
 }
 
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Behavior {
+    /// one of POSITIONS, or "free" for any spot (free_x / free_y)
     pub position: String,
+    /// with position = "free": where the cards sit, as a fraction of the
+    /// screen's width and height (0 = left / top, 1 = right / bottom)
+    pub free_x: f32,
+    pub free_y: f32,
+    /// the position picker places the card anywhere instead of snapping
+    pub free_placement: bool,
     pub margin: f32,
     pub gap: f32,
     pub duration_secs: f32,
@@ -97,6 +106,10 @@ pub struct Behavior {
     pub sender_photos_online: bool,
     /// show a "Copy 482913" button on cards that carry a one-time code
     pub otp_copy: bool,
+    /// swipe a card right to close it, left to reply (or its first action)
+    pub swipe: bool,
+    /// remember recent notifications (in memory only, gone when Hush quits)
+    pub keep_history: bool,
     /// look on GitHub once a day for a newer Hush (not in the Store version,
     /// which the Store keeps up to date)
     pub check_updates: bool,
@@ -117,9 +130,14 @@ impl Default for Behavior {
             hide_windows_banners: true,
             windows_banner_titles: vec!["New notification".into()],
             follow_do_not_disturb: true,
+            free_x: 0.5,
+            free_y: 0.12,
+            free_placement: false,
             sender_photos: true,
             sender_photos_online: false,
             otp_copy: true,
+            swipe: true,
+            keep_history: true,
             check_updates: true,
         }
     }
@@ -137,13 +155,17 @@ pub struct Shortcuts {
     pub reply_latest: String,
     /// pause / resume popups
     pub quiet: String,
+    /// open the history of recent notifications
+    pub history: String,
+    /// open (or close) the island
+    pub island: String,
 }
 
 impl Default for Shortcuts {
     fn default() -> Self {
         // Not plain Ctrl+Alt: that's AltGr on many keyboards (AltGr+Q types
         // "@" on a German one), and a shortcut would swallow those characters.
-        Self { enabled: true, dismiss_all: "Ctrl+Shift+Alt+X".into(), reply_latest: "Ctrl+Shift+Alt+R".into(), quiet: "Ctrl+Shift+Alt+Q".into() }
+        Self { enabled: true, dismiss_all: "Ctrl+Shift+Alt+X".into(), reply_latest: "Ctrl+Shift+Alt+R".into(), quiet: "Ctrl+Shift+Alt+Q".into(), history: "Ctrl+Shift+Alt+H".into(), island: "Ctrl+Shift+Alt+N".into() }
     }
 }
 
@@ -169,10 +191,14 @@ pub struct Rule {
 pub struct Config {
     /// name of the skin last picked (just a label)
     pub skin: String,
+    /// up to 3 skins starred in Customise; the tray menu shows just these
+    pub favorite_skins: Vec<String>,
     pub appearance: Appearance,
     pub effects: Effects,
     pub behavior: Behavior,
     pub shortcuts: Shortcuts,
+    /// the "now playing" island at the top of the screen
+    pub island: Island,
     pub rules: Vec<Rule>,
     /// apps that have sent notifications, shown in Settings > Apps
     pub known_apps: Vec<String>,
@@ -182,14 +208,81 @@ pub struct Config {
     pub update_seen: String,
 }
 
+fn b_free(b: &mut Behavior) {
+    b.free_x = num(b.free_x, 0.0, 1.0, 0.5);
+    b.free_y = num(b.free_y, 0.0, 1.0, 0.12);
+    if b.position != "free" && !POSITIONS.contains(&b.position.as_str()) {
+        b.position = "bottom-right".into();
+    }
+}
+
+/// The island: a small pill at the top of the screen showing what's playing.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Island {
+    pub enabled: bool,
+    /// incoming calls (WhatsApp, Teams, Phone Link...) ring on the island
+    /// with Answer / Decline
+    pub calls: bool,
+    /// top-left | top-center | top-right
+    pub position: String,
+    pub spotify: bool,
+    pub apple_music: bool,
+    pub media_player: bool,
+    /// browsers and any other app that tells Windows what it's playing
+    pub other_players: bool,
+    pub show_art: bool,
+    /// a black notch; off = the colours of the current skin
+    pub dark: bool,
+    /// hide while a game, video or presentation is full screen
+    pub hide_fullscreen: bool,
+    /// tuck away this many seconds after pausing (0 = stay)
+    pub hide_paused_secs: f32,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            calls: true,
+            position: "top-center".into(),
+            spotify: true,
+            apple_music: true,
+            media_player: true,
+            other_players: false,
+            show_art: true,
+            dark: true,
+            hide_fullscreen: true,
+            hide_paused_secs: 8.0,
+        }
+    }
+}
+
+/// How many skins can be starred for the tray menu.
+pub const MAX_FAVORITES: usize = 3;
+
+/// Star or unstar a skin. Starring a 4th drops the oldest star.
+pub fn toggle_favorite(favs: &mut Vec<String>, name: &str) {
+    if let Some(p) = favs.iter().position(|f| f == name) {
+        favs.remove(p);
+    } else {
+        if favs.len() >= MAX_FAVORITES {
+            favs.remove(0);
+        }
+        favs.push(name.to_string());
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             skin: "Pastel".into(),
+            favorite_skins: vec!["Pastel".into(), "Midnight".into(), "Glass".into()],
             appearance: Appearance::default(),
             effects: Effects::default(),
             behavior: Behavior::default(),
             shortcuts: Shortcuts::default(),
+            island: Island::default(),
             rules: vec![],
             known_apps: vec![],
             welcome_done: false,
@@ -240,6 +333,25 @@ impl Config {
         b.max_visible = b.max_visible.clamp(1, 20);
         b.poll_ms = b.poll_ms.clamp(150, 10_000);
         self.effects.speed = num(self.effects.speed, 0.3, 3.0, 1.0);
+        b_free(&mut self.behavior);
+        let i = &mut self.island;
+        i.hide_paused_secs = num(i.hide_paused_secs, 0.0, 120.0, 8.0);
+        if !["top-left", "top-center", "top-right"].contains(&i.position.as_str()) {
+            i.position = "top-center".into();
+        }
+        if !["auto", "top", "bottom", "left", "right"].contains(&self.effects.from.as_str()) {
+            self.effects.from = "auto".into();
+        }
+        // at most 3 favourites, no repeats, no blank names
+        let mut favs: Vec<String> = vec![];
+        for f in self.favorite_skins.drain(..) {
+            let f = f.trim().to_string();
+            if !f.is_empty() && !favs.contains(&f) {
+                favs.push(f);
+            }
+        }
+        favs.truncate(MAX_FAVORITES);
+        self.favorite_skins = favs;
         for r in &mut self.rules {
             r.duration_secs = r.duration_secs.map(|v| num(v, 0.0, 3600.0, 5.0));
         }
@@ -294,19 +406,46 @@ pub fn pos_grid(p: &str) -> (u8, u8) {
     (col, row)
 }
 
-/// Turns an animation offset (`along` = toward the nearest edge, `y` = extra
-/// vertical) into an x/y offset for a position.
-pub fn anim_offset(p: &str, along: f32, y: f32) -> (f32, f32) {
-    match pos_grid(p) {
-        (0, _) => (-along, y),
-        (2, _) => (along, y),
-        (_, 0) => (0.0, y - along),
+impl Behavior {
+    /// The 3x3 cell the cards are in (for a free spot: the nearest one).
+    pub fn grid(&self) -> (u8, u8) {
+        if self.position == "free" {
+            let cell = |f: f32| if f < 1.0 / 3.0 { 0 } else if f > 2.0 / 3.0 { 2 } else { 1 };
+            (cell(self.free_x), cell(self.free_y))
+        } else {
+            pos_grid(&self.position)
+        }
+    }
+}
+
+/// Which edge cards come in from: "left" | "right" | "top" | "bottom".
+/// `from` = "auto" means the edge nearest to where they sit.
+pub fn entrance_side<'a>(b: &Behavior, from: &'a str) -> &'a str {
+    match from {
+        "top" | "bottom" | "left" | "right" => from,
+        _ => match b.grid() {
+            (0, _) => "left",
+            (2, _) => "right",
+            (_, 0) => "top",
+            _ => "bottom",
+        },
+    }
+}
+
+/// Turns an animation offset (`along` = toward the entrance edge, `y` =
+/// extra vertical) into an x/y offset.
+pub fn anim_offset(b: &Behavior, from: &str, along: f32, y: f32) -> (f32, f32) {
+    match entrance_side(b, from) {
+        "left" => (-along, y),
+        "right" => (along, y),
+        "top" => (0.0, y - along),
         _ => (0.0, y + along),
     }
 }
 
 pub fn pos_label(p: &str) -> String {
     match p {
+        "free" => "Your spot".into(),
         "center" => "Centre".into(),
         _ => {
             let s = p.replace("middle", "mid").replace("center", "centre").replace('-', " ");
@@ -507,6 +646,36 @@ pub fn rgb_of(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_spots_and_entrance_sides() {
+        let mut b = Behavior { position: "free".into(), free_x: 0.9, free_y: 0.5, ..Behavior::default() };
+        assert_eq!(b.grid(), (2, 1));
+        assert_eq!(entrance_side(&b, "auto"), "right");
+        assert_eq!(entrance_side(&b, "top"), "top");
+        assert_eq!(anim_offset(&b, "top", 10.0, 0.0), (0.0, -10.0));
+        b.free_x = 0.5;
+        b.free_y = 0.05;
+        assert_eq!(entrance_side(&b, "auto"), "top");
+        let mut c = Config::default();
+        c.behavior.free_x = f32::NAN;
+        c.behavior.position = "nowhere".into();
+        c.effects.from = "sideways".into();
+        c.sanitize();
+        assert_eq!((c.behavior.free_x, c.behavior.position.as_str(), c.effects.from.as_str()), (0.5, "bottom-right", "auto"));
+    }
+
+    #[test]
+    fn favourites_keep_at_most_three() {
+        let mut f = vec!["Pastel".to_string(), "Midnight".into(), "Glass".into()];
+        toggle_favorite(&mut f, "Neon");
+        assert_eq!(f, ["Midnight", "Glass", "Neon"]);
+        toggle_favorite(&mut f, "Glass");
+        assert_eq!(f, ["Midnight", "Neon"]);
+        let mut c = Config { favorite_skins: vec!["A".into(), "A".into(), " ".into(), "B".into(), "C".into(), "D".into()], ..Config::default() };
+        c.sanitize();
+        assert_eq!(c.favorite_skins, ["A", "B", "C"]);
+    }
 
     #[test]
     fn bad_numbers_are_fixed() {

@@ -40,6 +40,11 @@ pub fn found_center(hwnd: HWND) {
 /// which may run on another thread.
 static MOVED: std::sync::Mutex<Vec<(isize, i32, i32)>> = std::sync::Mutex::new(Vec::new());
 
+/// The banner windows Hush has moved off-screen and that still exist.
+pub fn hidden_banners() -> Vec<isize> {
+    MOVED.lock().map(|m| m.iter().map(|(h, _, _)| *h).filter(|&h| unsafe { IsWindow(Some(HWND(h as *mut _))).as_bool() }).collect()).unwrap_or_default()
+}
+
 /// Moves every banner Hush hid back to where it was, if it's still hidden.
 pub fn restore() {
     let Ok(mut moved) = MOVED.lock() else { return };
