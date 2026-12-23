@@ -268,17 +268,31 @@ def build(D, out):
     scaled(hist, 0.6).save(os.path.join(docs, "history.png"), optimize=True)
 
     def s5(s):
-        k = 1.2
-        small_, open_, call_ = (scaled(i, k) for i in isl)
-        # the small pill at the top, as on a real screen, then open and ringing below
-        s.alpha_composite(small_, ((W - small_.width) // 2, 20))
-        y0 = 300
-        s.alpha_composite(open_, (W // 2 - open_.width - 40, y0))
-        s.alpha_composite(call_, (W // 2 + 40, y0))
         d = ImageDraw.Draw(s)
         lab = font(False, 26)
-        for x, txt in ((W // 2 - open_.width - 40, "Rest the mouse on it: play, skip, shuffle, jump"), (W // 2 + 40, "Calls ring here with Answer and Decline")):
-            d.text((x + 10, y0 + max(open_.height, call_.height) + 14), txt, fill=(90, 74, 100), font=lab)
+        grey = (90, 74, 100)
+        pill, open_, call_ = isl
+        # the two big cards side by side, sized to fit with room at the edges
+        gap_x = 90
+        k = min(1.3, (W - 2 * 150 - gap_x) / (open_.width + call_.width))
+        pill, open_, call_ = (scaled(i, k) for i in (pill, open_, call_))
+        row_w = open_.width + gap_x + call_.width
+        ch = max(open_.height, call_.height)
+        block = pill.height + 46 + 70 + ch + 46
+        top = 250 + max(0, (H - 250 - 40 - block) // 2)
+        # the small pill, as it sits at the top of the screen while a song plays
+        s.alpha_composite(pill, ((W - pill.width) // 2, top))
+        t = "While a song plays: a small pill, out of the way"
+        tw = d.textlength(t, font=lab)
+        d.text(((W - tw) / 2, top + pill.height + 14), t, fill=grey, font=lab)
+        y0 = top + pill.height + 46 + 70
+        x0 = (W - row_w) // 2
+        x1 = x0 + open_.width + gap_x
+        s.alpha_composite(open_, (x0, y0 + (ch - open_.height) // 2))
+        s.alpha_composite(call_, (x1, y0 + (ch - call_.height) // 2))
+        for x, w, txt in ((x0, open_.width, "Rest the mouse on it: play, skip, shuffle, seek"), (x1, call_.width, "Calls ring here with Answer and Decline")):
+            tw = d.textlength(txt, font=lab)
+            d.text((x + (w - tw) / 2, y0 + ch + 16), txt, fill=grey, font=lab)
 
     shot(1, "Reply right from the card", "Type and press Enter. No Notification Center, no app switching.", s1)
     shot(2, "9 skins, or make your own", "Pastel, Midnight, Glass, Neon, Mono and more. Every colour and corner is yours.", s2)
