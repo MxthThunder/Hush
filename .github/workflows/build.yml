@@ -21,13 +21,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          targets: aarch64-pc-windows-msvc
       - name: Test
         run: cargo test
       - name: Build hush.exe
         run: cargo build --release
-      - name: Build Store package (hush.msix)
+      - name: Build hush-arm64.exe
         shell: pwsh
-        run: ./packaging/build-msix.ps1
+        run: |
+          cargo build --release --target aarch64-pc-windows-msvc
+          Copy-Item target\aarch64-pc-windows-msvc\release\hush.exe target\release\hush-arm64.exe
+      - name: Build Store packages (x64 and ARM64)
+        shell: pwsh
+        run: |
+          ./packaging/build-msix.ps1
+          ./packaging/build-msix.ps1 -Arch arm64
       - name: Upload Store package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -39,6 +47,7 @@ jobs:
           name: hush
           path: |
             target/release/hush.exe
+            target/release/hush-arm64.exe
             hush.toml
             README.md
 
@@ -57,4 +66,5 @@ jobs:
         with:
           files: |
             dist/hush/target/release/hush.exe
+            dist/hush/target/release/hush-arm64.exe
             dist/hush-msix/*.msix
