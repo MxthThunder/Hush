@@ -1,6 +1,8 @@
-# Builds hush.msix for the Microsoft Store from target\release\hush.exe.
-# Usage (from the repo root, after `cargo build --release`):
-#   powershell -File packaging\build-msix.ps1
+# Builds the Microsoft Store package from hush.exe.
+# Usage (from the repo root):
+#   cargo build --release; powershell -File packaging\build-msix.ps1
+#   cargo build --release --target aarch64-pc-windows-msvc; powershell -File packaging\build-msix.ps1 -Arch arm64
+param([ValidateSet('x64', 'arm64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
@@ -17,7 +19,9 @@ if (-not $id.Name) { Write-Warning 'store-identity.json is empty: building a TES
 $layout = "$root\target\msix-layout"
 Remove-Item $layout -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$layout\Assets" | Out-Null
-Copy-Item "$root\target\release\hush.exe" $layout
+$exe = if ($Arch -eq 'arm64') { "$root\target\aarch64-pc-windows-msvc\release\hush.exe" } else { "$root\target\release\hush.exe" }
+if (-not (Test-Path $exe)) { throw "$exe not found: build it first." }
+Copy-Item $exe $layout
 # Tile and Store logos, drawn from Hush's own icon (assets\hush.ico).
 Add-Type -AssemblyName System.Drawing
 $ico = New-Object System.Drawing.Icon("$root\assets\hush.ico", 256, 256)
@@ -45,13 +49,15 @@ $xml = Get-Content "$PSScriptRoot\AppxManifest.xml" -Raw
 $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
 $xml = $xml.Replace('__NAME__', (& $esc $name)).Replace('__PUBLISHER__', (& $esc $publisher)).
              Replace('__PUBLISHER_DISPLAY_NAME__', (& $esc $pubDisplay)).Replace('__DISPLAY_NAME__', (& $esc $display)).
-             Replace('__VERSION__', $ver)
+             Replace('__VERSION__', $ver).Replace('__ARCH__', $Arch)
 Set-Content "$layout\AppxManifest.xml" $xml -Encoding UTF8
 
 # makeappx.exe comes with the Windows SDK (installed on GitHub's Windows runners).
 $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $makeappx) { throw 'makeappx.exe not found: install the Windows 10/11 SDK.' }
-$out = "$root\target\HushPopups-Store-$ver.msix"
+# x64 keeps the name it always had; the ARM64 package gets "-arm64".
+$suffix = if ($Arch -eq 'arm64') { '-arm64' } else { '' }
+$out = "$root\target\HushPopups-Store-$ver$suffix.msix"
 & $makeappx.FullName pack /d $layout /p $out /o
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed ($LASTEXITCODE)" }
 Write-Host "Built $out"
