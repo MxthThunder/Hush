@@ -48,7 +48,17 @@ keyboard's media keys use. Hush never listens to audio.
 When a notification is an incoming call, the island shows the caller's name
 and picture from that notification. Answer and Decline press the matching
 buttons on the call's own notification, through Windows' accessibility
-interface. Hush never listens to or records calls.
+interface.
+
+WhatsApp (and sometimes Discord) rings in a small window of its own instead.
+While calls on the island are on, Hush checks about once a second whether one
+of those apps has such a window open, and reads the names of its buttons and
+the caller's name shown in it, through the same accessibility interface. It
+never looks inside the apps' main windows or your chats. The caller's name is
+only shown on the island; the log records just the button names. Turn this off
+with Customise > Island > Calls.
+
+Hush never listens to or records calls.
 
 ## What Hush stores
 
@@ -59,8 +69,11 @@ interface. Hush never listens to or records calls.
   quits. You can clear it, or turn it off, in Customise > History.
 - Your Hush settings (look, position, per-app rules) and the names of apps that
   have sent notifications are saved on your PC in Hush's own data folder.
-- An error log (`hush.log`, kept under 1 MB) may be written in the same folder. It never contains
-  notification text.
+- A log (`hush.log`, kept under 1 MB) is written in the same folder. It notes
+  when Hush starts (its version and your Windows version) and any errors. It
+  never contains notification text. It stays on your PC: "Copy log" in
+  Customise > About puts it on your clipboard only when you press it, for you
+  to paste into a bug report if you want to.
 
 ## What Hush sends
 

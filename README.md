@@ -29,15 +29,23 @@ memory. Notification Center still keeps Windows' own history too.
 
 ## Download
 
-**Just one file:** download **[`hush.exe`](../../releases/latest/download/hush.exe)**
+<a href="https://apps.microsoft.com/detail/9NKSR52M00F4"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get Hush Popups from the Microsoft Store"></a>
+
+**From the Microsoft Store:** [Hush Popups](https://apps.microsoft.com/detail/9NKSR52M00F4)
+installs it and keeps it up to date for you.
+
+**Or just one file:** download **[`hush.exe`](../../releases/latest/download/hush.exe)**
 from the [latest release](../../releases/latest). That's it — no installer, nothing else to grab.
+On an ARM PC (Snapdragon, Surface Pro X and the like), get
+**[`hush-arm64.exe`](../../releases/latest/download/hush-arm64.exe)** instead: it runs natively, without emulation.
+The Store picks the right one by itself.
 
 Or install it with a command:
 
 | | |
 |---|---|
 | **Scoop** | `scoop bucket add hush https://github.com/MxthThunder/scoop-hush` then `scoop install hush` |
-| **winget** | `winget install MxthThunder.Hush` (once [the submission](https://github.com/microsoft/winget-pkgs/pull/509496) is approved) |
+| **winget** | `winget install MxthThunder.Hush` (once [the submission](https://github.com/microsoft/winget-pkgs/pull/515270) is approved) |
 
 On first run Hush creates its data folder at **`%APPDATA%\Hush`**
 (paste that into File Explorer's address bar to open it):
@@ -46,7 +54,7 @@ On first run Hush creates its data folder at **`%APPDATA%\Hush`**
 |---|---|
 | `hush.toml` | Your settings, saved by the Customise window. |
 | `skins\` | Your own skins. Comes with one example, "Lavender pill". |
-| `hush.log` | Error log, only written if something goes wrong. |
+| `hush.log` | Log of Hush's own events and errors (never notification text). |
 
 Because your settings live in AppData, you can move or replace `hush.exe`
 (for example, when updating) without losing them. Settings from older versions
@@ -184,8 +192,10 @@ notch takes on the colour of the album cover.
   Link and others) open the island with the caller's photo and big **Answer**
   and **Decline** buttons. Hush presses the same buttons on the call's own
   notification. If it can't, Windows' own call banner comes back, so you can
-  always answer. WhatsApp and Discord ring in their own windows, which Hush
-  leaves alone.
+  always answer.
+- **WhatsApp calls** ring in WhatsApp's own small window, and the island picks
+  those up too: its Answer and Decline press the buttons in that window.
+  Discord works the same way when it shows a separate ringing window.
 - Customise > Island turns it on or off, picks the apps, the corner (top left,
   centre or right), black notch or your skin's colours, and has **Sample song**
   and **Sample call** buttons to try it.
@@ -273,9 +283,10 @@ haven't customised can also be listed in `ignore_apps` to hide them.
   photos are.
 - The Glass skin is see-through but can't blur what's behind it.
 - The island can't show a call timer: apps don't tell Windows when a call
-  ends. WhatsApp and Discord ring in their own windows, so their calls don't
-  reach the island.
-- If something goes wrong, check `%APPDATA%\Hush\hush.log`.
+  ends. Discord calls that ring only inside Discord's main window don't reach
+  the island.
+- If something goes wrong, press **Copy log** in Customise > About and paste it
+  into a [bug report](../../issues/new/choose).
 
 ## Privacy & safety
 
@@ -289,10 +300,12 @@ haven't customised can also be listed in `ignore_apps` to hide them.
 - It reads notifications only through Windows' official notification access,
   which you switch on and can switch off at any time in Settings.
 - Notification text is never written to disk. History is kept in memory only.
-  `hush.log` only records errors.
+  `hush.log` only records Hush's own events and errors.
 - The island reads only the song details Windows already shows in its media
   controls, and sends play / pause / skip like your keyboard's media keys.
 - Full privacy policy: [PRIVACY.md](PRIVACY.md).
+- Signing: the Store version is signed by Microsoft. `hush.exe` isn't signed yet,
+  so SmartScreen may warn the first time; see [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 - It needs no admin rights. The only system change is the optional
   **Start with Windows** entry in your own (current user) startup list.
 - While the tray menu is open, Hush watches mouse clicks (not keys) so it can
