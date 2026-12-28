@@ -1,0 +1,60 @@
+name: Something isn't working
+description: A card, reply, the island or anything else in Hush misbehaves
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please don't paste private messages: describe them instead ("a WhatsApp message with a photo").
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what Hush did instead.
+      placeholder: I pressed Reply on a WhatsApp card, typed, pressed Enter, and the card said "Not sent".
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Which app sent the notification?
+      placeholder: WhatsApp, Teams, Spotify, Phone Link...
+  - type: input
+    id: version
+    attributes:
+      label: Hush version
+      description: Shown in Customise → About.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where did you get Hush?
+      options:
+        - Microsoft Store
+        - GitHub release
+        - Scoop
+        - winget
+        - Built it myself
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Win+R, type winver, press Enter.
+      placeholder: Windows 11 24H2 (26100.2605)
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: In Customise → About, press "Copy log" and paste it here. It holds Hush's own events, never the text of your notifications.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshot or anything else
+      description: A screenshot helps a lot. Hide names and messages first.

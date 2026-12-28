@@ -1,0 +1,21 @@
+name: Idea or request
+description: Something Hush could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      placeholder: Show Discord calls on the island too.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What you're doing when you miss it.
+  - type: input
+    id: version
+    attributes:
+      label: Hush version (if you use it)
+      placeholder: "1.1.0"
