@@ -148,6 +148,9 @@ pub enum Act {
     RuleDuration(String),
     Test,
     OpenSettings,
+    /// put hush.log (with version and Windows build) on the clipboard
+    CopyLog,
+    OpenLogFolder,
     OpenToml,
     Reload,
     OpenGithub,

@@ -8,7 +8,9 @@
 #![windows_subsystem = "windows"]
 
 mod banner;
+mod callwin;
 mod config;
+mod diag;
 mod hotkeys;
 mod island;
 mod listener;
@@ -340,6 +342,8 @@ pub struct App {
     recent: Vec<(String, Instant)>,
     /// recent notifications, newest first (memory only)
     pub history: std::collections::VecDeque<Hist>,
+    /// when "Copy log" last worked, for its "Copied" label
+    pub log_copied: Option<Instant>,
     /// the "now playing" island (None while turned off)
     pub island: Option<island::Island>,
     /// room the island takes at the top, as the cards last made it
@@ -1591,9 +1595,15 @@ impl App {
                 self.island = island::Island::new(&self.gfx);
             }
             media::start(self.main.0 as isize);
+            if c.calls {
+                callwin::start(self.main.0 as isize);
+            } else {
+                callwin::stop();
+            }
             self.island_media();
         } else {
             media::stop();
+            callwin::stop();
             if let Some(mut is) = self.island.take() {
                 is.destroy();
             }
@@ -1983,6 +1993,16 @@ impl App {
                 self.close_menu();
                 self.open_settings();
                 return;
+            }
+            Act::CopyLog => {
+                if set_clipboard_text(&diag::log_for_report()) {
+                    self.log_copied = Some(Instant::now());
+                }
+                save = false;
+            }
+            Act::OpenLogFolder => {
+                shell_open(&config::data_dir().display().to_string(), None);
+                save = false;
             }
             Act::OpenToml => {
                 shell_open(&config::config_path().display().to_string(), None);
@@ -2607,6 +2627,21 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| a.island_media());
             LRESULT(0)
         }
+        callwin::WM_CALL_WINDOW => {
+            with_app(|a| {
+                if !(a.cfg.island.enabled && a.cfg.island.calls) || a.paused || a.cfg.is_muted(&callwin::ringing().map(|r| r.app).unwrap_or_default()) {
+                    return;
+                }
+                if let Some(is) = a.island.as_mut() {
+                    match callwin::ringing() {
+                        Some(r) if wp.0 == 1 => is.set_window_call(&r),
+                        _ => {}
+                    }
+                }
+                a.island_tick();
+            });
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == CLIP_TIMER_ID => {
             let _ = KillTimer(Some(hwnd), CLIP_TIMER_ID);
             use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard};
@@ -2956,6 +2991,9 @@ fn main() {
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
         let (cfg, cfg_err) = config::load();
+        if shots.is_none() {
+            log(&diag::start_line());
+        }
         reply::tidy_debug_files();
         let mut scale = primary_scale();
         // screenshots for docs can be rendered at any size: HUSH_SHOT_SCALE=2
@@ -3005,6 +3043,7 @@ fn main() {
                 island: None,
                 island_room: None,
                 history: std::collections::VecDeque::new(),
+                log_copied: None,
                 shown_today: 0,
                 save_pending: false,
                 update: None,

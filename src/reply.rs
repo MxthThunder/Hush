@@ -302,12 +302,12 @@ unsafe fn invoke(el: &IUIAutomationElement) -> bool {
 pub const WM_CALL_DONE: u32 = WM_APP + 48;
 
 /// What a call button is called in different apps (lower case).
-fn is_answer(name: &str) -> bool {
+pub(crate) fn is_answer(name: &str) -> bool {
     let n = name.to_lowercase();
     ["accept", "answer", "pick up", "join"].iter().any(|k| n.contains(k)) && !is_decline(name)
 }
 
-fn is_decline(name: &str) -> bool {
+pub(crate) fn is_decline(name: &str) -> bool {
     let n = name.to_lowercase();
     ["decline", "reject", "ignore", "hang up", "end call", "dismiss"].iter().any(|k| n.contains(k))
 }

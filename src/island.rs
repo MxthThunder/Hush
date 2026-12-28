@@ -74,6 +74,8 @@ pub struct Call {
     pub state: CallState,
     since: Instant,
     state_since: Instant,
+    /// rings in the app's own window (WhatsApp) rather than a notification
+    window: Option<isize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -288,6 +290,7 @@ impl Island {
             state: CallState::Ringing,
             since: Instant::now(),
             state_since: Instant::now(),
+            window: None,
         });
         crate::log(&format!("call: ringing ({})", n.app));
         self.wake(33);
@@ -305,6 +308,29 @@ impl Island {
         let n = (self.w * self.h * 4) as usize;
         let px = if self.bits.is_null() { vec![0; n] } else { unsafe { std::slice::from_raw_parts(self.bits as *const u8, n).to_vec() } };
         (self.w, self.h, px)
+    }
+
+    /// A call ringing in an app's own window (see callwin.rs).
+    pub fn set_window_call(&mut self, r: &crate::callwin::Ring) {
+        // already ringing for this call (from its notification or this window)
+        if self.call.as_ref().is_some_and(|c| c.state == CallState::Ringing && (c.window == Some(r.hwnd) || c.app.eq_ignore_ascii_case(&r.app))) {
+            return;
+        }
+        self.call = Some(Call {
+            id: u32::MAX,
+            app: r.app.clone(),
+            name: r.title.clone(),
+            detail: r.body.clone(),
+            title: r.title.clone(),
+            body: r.body.clone(),
+            pic: None,
+            state: CallState::Ringing,
+            since: Instant::now(),
+            state_since: Instant::now(),
+            window: Some(r.hwnd),
+        });
+        self.dismissed = None;
+        self.wake(33);
     }
 
     /// A made-up call, to see how one looks.
@@ -351,7 +377,10 @@ impl Island {
             return;
         }
         let main = crate::MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
-        crate::reply::call_button(c.title.clone(), c.body.clone(), answer, main);
+        match c.window {
+            Some(w) => crate::callwin::press(w, answer, main),
+            None => crate::reply::call_button(c.title.clone(), c.body.clone(), answer, main),
+        }
         self.wake(33);
     }
 
@@ -361,8 +390,12 @@ impl Island {
         let age = c.state_since.elapsed();
         match c.state {
             CallState::Ringing => {
-                // its notification went away: answered elsewhere, missed, or hung up
-                let gone = c.id != 0 && c.since.elapsed() > Duration::from_millis(1500) && !crate::listener::is_live(c.id);
+                // its notification (or ringing window) went away: answered
+                // elsewhere, missed, or hung up
+                let gone = match c.window {
+                    Some(w) => crate::callwin::ringing().map(|r| r.hwnd) != Some(w),
+                    None => c.id != 0 && c.since.elapsed() > Duration::from_millis(1500) && !crate::listener::is_live(c.id),
+                };
                 if gone || c.since.elapsed() > Duration::from_secs(if c.id == 0 { 20 } else { 90 }) {
                     c.state = CallState::Ended;
                     c.state_since = Instant::now();

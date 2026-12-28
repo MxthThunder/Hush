@@ -58,23 +58,65 @@ impl Source {
     }
 }
 
-/// "msedge.exe" -> "Edge", "Chrome" stays, packaged ids lose their suffix.
+/// A readable app name from the id Windows gives a media session:
+/// "msedge.exe" -> "Edge", packaged ids lose their suffix, installed web apps
+/// (Chrome / Edge "_crx_" ids) and Firefox's code-like id get proper names.
 fn friendly(app_id: &str) -> String {
+    let lower = app_id.to_lowercase();
+    // web apps installed from Chrome or Edge: "Chrome._crx_<extension id>"
+    if let Some(i) = lower.find("_crx_") {
+        let crx = &lower[i + 5..];
+        let known = [
+            ("cinhimbnkkaeohfgghhklpknlkffjgod", "YouTube Music"),
+            ("agimnkijcaahngcdmfeangaknmldooml", "YouTube"),
+            ("pjibgclleladliembfgfagdaldikeohf", "Spotify"),
+            ("mpnpojknpmmopombnjdcgaaiekajbnjb", "SoundCloud"),
+        ];
+        if let Some((_, name)) = known.iter().find(|(id, _)| crx.starts_with(id)) {
+            return (*name).into();
+        }
+        return if lower.starts_with("msedge") { "Edge".into() } else { "Chrome".into() };
+    }
     let base = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
     let base = base.split('!').next().unwrap_or(base);
     let base = base.split('_').next().unwrap_or(base);
     let base = base.trim_end_matches(".exe").trim_end_matches(".EXE");
-    let base = base.rsplit('.').next().unwrap_or(base);
-    match base.to_lowercase().as_str() {
-        "msedge" => "Edge".into(),
-        "chrome" => "Chrome".into(),
-        "firefox" => "Firefox".into(),
-        "opera" | "opera_gx" => "Opera".into(),
-        "brave" => "Brave".into(),
-        "vlc" => "VLC".into(),
+    let last = base.rsplit('.').next().unwrap_or(base);
+    // Firefox calls itself by a 16-character hex code
+    if last.len() == 16 && last.chars().all(|c| c.is_ascii_hexdigit()) {
+        return "Firefox".into();
+    }
+    let l = base.to_lowercase();
+    let known = [
+        ("msedge", "Edge"),
+        ("chrome", "Chrome"),
+        ("firefox", "Firefox"),
+        ("opera", "Opera"),
+        ("brave", "Brave"),
+        ("vivaldi", "Vivaldi"),
+        ("arc", "Arc"),
+        ("vlc", "VLC"),
+        ("tidal", "TIDAL"),
+        ("deezer", "Deezer"),
+        ("amazonmusic", "Amazon Music"),
+        ("amazon music", "Amazon Music"),
+        ("youtube-music", "YouTube Music"),
+        ("youtubemusic", "YouTube Music"),
+        ("musicbee", "MusicBee"),
+        ("foobar2000", "foobar2000"),
+        ("aimp", "AIMP"),
+        ("winamp", "Winamp"),
+        ("plex", "Plex"),
+        ("audible", "Audible"),
+        ("pocketcasts", "Pocket Casts"),
+    ];
+    if let Some((_, name)) = known.iter().find(|(k, _)| l == *k || last.eq_ignore_ascii_case(k) || l.contains(k) && k.len() > 4) {
+        return (*name).into();
+    }
+    match last {
         "" => "Music".into(),
         _ => {
-            let mut c = base.chars();
+            let mut c = last.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
         }
     }
@@ -351,6 +393,15 @@ mod tests {
         assert_eq!(Source::of("msedge.exe"), Source::Other);
         assert_eq!(Source::Other.name("msedge.exe"), "Edge");
         assert_eq!(Source::Other.name("C:\\Apps\\vlc.exe"), "VLC");
+        assert_eq!(Source::Other.name("Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod"), "YouTube Music");
+        assert_eq!(Source::Other.name("MSEdge._crx_abcdefghijklmnopabcdefghijklmnop"), "Edge");
+        assert_eq!(Source::Other.name("Chrome"), "Chrome");
+        assert_eq!(Source::Other.name("308046B0AF4A39CB"), "Firefox");
+        assert_eq!(Source::Other.name("TIDALMusicAS.TIDALMusic_mtncbz0rsvjnc!TIDAL"), "TIDAL");
+        assert_eq!(Source::Other.name("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), "WhatsAppDesktop");
+        assert_eq!(Source::Other.name("com.github.th-ch.youtube-music"), "YouTube Music");
+        assert_eq!(Source::Other.name("C:\\Program Files\\MusicBee\\MusicBee.exe"), "MusicBee");
+        assert_eq!(Source::Other.name("brave.exe"), "Brave");
         assert_eq!(clean("  Song\u{202E}name\n "), "Songname");
     }
 }

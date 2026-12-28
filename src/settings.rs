@@ -654,7 +654,7 @@ fn tab_history(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     y + 6.0
 }
 
-fn tab_about(_app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+fn tab_about(app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     let r = rect(x, y, x + w, y + 132.0);
     ui.g.gradient_round(r, 18.0, &[ui.t.pink, ui.t.peri, ui.t.sky]);
     logo(ui, x + 18.0, y + 20.0, 52.0);
@@ -670,6 +670,20 @@ fn tab_about(_app: &App, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
     ui.button("GitHub page", Act::OpenGithub, x, y, bw, 40.0, 0);
     ui.button("Windows settings", Act::OpenWinSettings, x + bw + 10.0, y, bw, 40.0, 0);
     y += 50.0;
+    let copied = app.log_copied.is_some_and(|t| t.elapsed().as_secs() < 3);
+    ui.button(if copied { "Log copied" } else { "Copy log" }, Act::CopyLog, x, y, bw, 40.0, 0);
+    ui.button("Open log folder", Act::OpenLogFolder, x + bw + 10.0, y, bw, 40.0, 0);
+    y += 44.0;
+    ui.wrap_text(
+        "For bug reports. The log lists what Hush did and any errors, never the text of your notifications.",
+        x,
+        y,
+        w,
+        32.0,
+        10.5,
+        ui.t.muted,
+    );
+    y += 40.0;
     ui.button("Reset everything to default", Act::Reset, x, y, w, 40.0, 2);
     y += 56.0;
     ui.wrap_text(
